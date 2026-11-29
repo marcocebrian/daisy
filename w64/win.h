@@ -334,6 +334,7 @@ U(IsCharAlphaW, int, uint16_t c) { return iswalpha(c) != 0; } U(IsCharAlphaNumer
    device window covers the display at the new mode, so its own size becomes the mode (client area = mw x mh) and the
    program keeps seeing that; the Mac window covers the screen without menu bar and Dock, the picture scaled to fit
    with black bars (kCAGravityResizeAspect), and the mouse is mapped back (fs_map). mw = 0 leaves fullscreen. */
+static void fs_space_watch(void);
 void w64_fullscreen(void *p, int mw, int mh) {
     w64win *w = W(p); while (w && w->parent) w = w->parent;
     if (!w) return;
@@ -341,7 +342,7 @@ void w64_fullscreen(void *p, int mw, int mh) {
         int l, t, r, b; inset(w, &l, &t, &r, &b);
         w->rx = w->ry = 0; w->rw = mw + l + r; w->rh = mh + t + b; g_fsw = w; g_w64_mw = w->rw; g_w64_mh = w->rh;
         if (!w->fs) { w->fs = 1; on_main(^{ NSRect f = w->win.frame; w->fsx = f.origin.x; w->fsy = f.origin.y; w->fsw = f.size.width; w->fsh = f.size.height; }); }
-        on_main(^{ NSWindow *win = w->win; if (!win) return; NSScreen *sc = win.screen ? win.screen : NSScreen.mainScreen;
+        on_main(^{ fs_space_watch(); NSWindow *win = w->win; if (!win) return; NSScreen *sc = win.screen ? win.screen : NSScreen.mainScreen;
             [NSApp setPresentationOptions:NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar];
             [win setFrame:sc.frame display:YES]; win.level = NSNormalWindowLevel;
             NSView *v = win.contentView; v.wantsLayer = YES; v.layer.backgroundColor = NSColor.blackColor.CGColor; v.layer.contentsGravity = kCAGravityResizeAspect;
@@ -351,4 +352,15 @@ void w64_fullscreen(void *p, int mw, int mh) {
         w->fs = 0; if (g_fsw == w) { g_fsw = 0; g_w64_mw = g_w64_mh = 0; }
         on_main(^{ [NSApp setPresentationOptions:NSApplicationPresentationDefault]; if (w->win && w->fsw > 0) [w->win setFrame:NSMakeRect(w->fsx, w->fsy, w->fsw, w->fsh) display:YES]; });
     }
+}
+/* Coming back to the Space that holds an exclusive-fullscreen window (a swipe, Control-arrow, Mission Control)
+   shows it without making its program active, and an inactive program's Direct3D device stays lost
+   (runtime/d3d9_device.m dev_state): it drew nothing until a click. On Windows switching to a fullscreen game
+   activates it, so arriving on its Space does here. */
+static void fs_space_watch(void) {   /* main thread, once */
+    static int once; if (once) return; once = 1;
+    [[NSWorkspace sharedWorkspace].notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        (void)n; w64win *w = g_fsw;
+        if (w && w->fs && w->win && w->win.isOnActiveSpace && !NSApp.isActive) { [NSApp activateIgnoringOtherApps:YES]; [w->win makeKeyAndOrderFront:nil]; }
+    }];
 }

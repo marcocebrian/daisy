@@ -19,6 +19,11 @@ __attribute__((weak)) int pe2_present_surface(CAMetalLayer *ly, id<MTLTexture> s
 void pe2_window_size(gp h, int *cw, int *ch);
 void pe2_d3d_caps(uint32_t *c);
 device *g_dev;
+/* the mode of an exclusive-fullscreen device, if there is one (the adapter's display mode: d3d9_api.m) */
+int pe2_d3d_fullscreen_mode(uint32_t *w, uint32_t *h) {
+    if (!g_dev || g_dev->pp[8] || !g_dev->pp[0] || !g_dev->pp[1]) return 0;
+    *w = g_dev->pp[0]; *h = g_dev->pp[1]; return 1;
+}
 
 /* ---------------- formats (unsupported packed 16-bit formats are widened to BGRA8 on upload) ---------------- */
 #define SWZ(r, g, b, a) {MTLTextureSwizzle##r, MTLTextureSwizzle##g, MTLTextureSwizzle##b, MTLTextureSwizzle##a}
@@ -361,6 +366,10 @@ COM(IDirect3DDevice9, Release, 1) { uint32_t *o = P(a[0]); return o[CO_REF] ? --
 static int g_lost;
 static uint32_t dev_state(device *d) {
     if (!d || d->pp[8]) return D3D_OK;
+    /* lost while the program is not active, as on Windows: a game releases its resources on its own deactivation and
+       makes them again only through this cycle (answering "not lost" while it was merely covered crashed it). Coming
+       back to the fullscreen window's Space activates the program again (w64/win.h), as switching to a fullscreen
+       game does on Windows; without that it stayed lost and drew nothing. */
     if (!NSApp.isActive) { if (!g_lost && getenv("PE2_TRACE")) fprintf(stderr, "d3d: device lost (program inactive)\n"); g_lost = 1; return D3DERR_DEVICELOST; }
     return g_lost ? D3DERR_DEVICENOTRESET : D3D_OK;
 }
@@ -649,11 +658,64 @@ COM(D3DIB, Unlock, 1) { return D3D_OK; }
 COM(D3DIB, GetDesc, 2) { res *b = R(a[0]); uint32_t *o = P(a[1]); o[0] = b->fmt; o[1] = 7; o[2] = b->usage; o[3] = b->pool; o[4] = b->size; return 0; }
 
 /* ---------------- copies ---------------- */
-static void blit_copy(device *d, res *src, const int32_t *sr, res *dst, const int32_t *dr) {
+/* StretchRect between rectangles of different sizes scales, as on Windows: the source rectangle is drawn into the
+   destination one, point or linear filtered (D3DTEXF_POINT 1, D3DTEXF_LINEAR 2). It used to copy the top-left part
+   unscaled: a game that shrinks its frame into a texture for distortion effects (heat haze, smoke, C&C 3's Tiberium
+   glow) sampled a magnified corner of the screen, smeared across the whole view. */
+static const char *BLIT_SRC =
+    "#include <metal_stdlib>\nusing namespace metal;\n"
+    "struct VO { float4 pos [[position]]; float2 uv; };\n"
+    "vertex VO blit_vs(uint v [[vertex_id]], constant float4 *r [[buffer(0)]]) {\n"
+    "    float2 t = float2((v & 1) ? 1.0 : 0.0, (v & 2) ? 1.0 : 0.0); VO o;\n"
+    "    o.pos = float4(mix(r[0].x, r[0].z, t.x), mix(r[0].y, r[0].w, t.y), 0.0, 1.0);\n"
+    "    o.uv = float2(mix(r[1].x, r[1].z, t.x), mix(r[1].y, r[1].w, t.y)); return o; }\n"
+    "fragment float4 blit_fs(VO i [[stage_in]], texture2d<float> s [[texture(0)]], sampler sm [[sampler(0)]]) { return s.sample(sm, i.uv); }\n";
+static int blit_scaled(device *d, res *src, uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, res *dst, const int32_t *dr, int linear) {
+    res *st = src->parent, *dt = dst->parent;
+    if (!st->tex || !dt->tex || st->fi->depth || dt->fi->depth || !(dt->tex.usage & MTLTextureUsageRenderTarget) || st->tex.textureType != MTLTextureType2D && st->tex.textureType != MTLTextureTypeCube) return 0;
+    static NSMutableDictionary *pipes; static id<MTLSamplerState> smp[2]; static id<MTLLibrary> lib;
+    if (!lib) { NSError *e = nil; lib = [d->dev newLibraryWithSource:@(BLIT_SRC) options:nil error:&e]; if (!lib) { fprintf(stderr, "d3d: StretchRect shader: %s\n", e.localizedDescription.UTF8String); return 0; } }
+    if (!pipes) pipes = [NSMutableDictionary new];
+    NSNumber *key = @(dt->tex.pixelFormat); id<MTLRenderPipelineState> ps = pipes[key];
+    if (!ps) {
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        id<MTLFunction> vf = [lib newFunctionWithName:@"blit_vs"], ff = [lib newFunctionWithName:@"blit_fs"];
+        pd.vertexFunction = vf; pd.fragmentFunction = ff; pd.colorAttachments[0].pixelFormat = dt->tex.pixelFormat;
+        NSError *e = nil; ps = [d->dev newRenderPipelineStateWithDescriptor:pd error:&e];
+        [vf release]; [ff release]; [pd release];
+        if (!ps) { fprintf(stderr, "d3d: StretchRect pipeline: %s\n", e.localizedDescription.UTF8String); return 0; }
+        pipes[key] = ps; [ps release];
+    }
+    if (!smp[linear]) { MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.minFilter = sd.magFilter = linear ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge; smp[linear] = [d->dev newSamplerStateWithDescriptor:sd]; [sd release]; }
+    /* the source level as a 2D view (a cube face, a mip level), the destination level and face as the attachment */
+    id<MTLTexture> sv = [st->tex newTextureViewWithPixelFormat:st->tex.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(src->level, 1) slices:NSMakeRange(src->face, 1)];
+    if (!sv) return 0;
+    uint32_t SW = src->w, SH = src->h, DW = dst->w, DH = dst->h;
+    float r[8] = { (float)dr[0] / DW * 2 - 1, 1 - (float)dr[1] / DH * 2, (float)dr[2] / DW * 2 - 1, 1 - (float)dr[3] / DH * 2,
+                   (float)sx / SW, (float)sy / SH, (float)(sx + sw) / SW, (float)(sy + sh) / SH };
+    enc_end(d); cmd_begin(d);
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dt->tex; rp.colorAttachments[0].level = dst->level; rp.colorAttachments[0].slice = dst->face;
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> e = [d->cmd renderCommandEncoderWithDescriptor:rp];
+    [e setRenderPipelineState:ps]; [e setVertexBytes:r length:sizeof r atIndex:0];
+    [e setFragmentTexture:sv atIndex:0]; [e setFragmentSamplerState:smp[linear] atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [e endEncoding]; [sv release];
+    dt->gpu_dirty = 1; return 1;
+}
+static void blit_copy_f(device *d, res *src, const int32_t *sr, res *dst, const int32_t *dr, uint32_t filter);
+static void blit_copy(device *d, res *src, const int32_t *sr, res *dst, const int32_t *dr) { blit_copy_f(d, src, sr, dst, dr, 2); }
+static void blit_copy_f(device *d, res *src, const int32_t *sr, res *dst, const int32_t *dr, uint32_t filter) {
     res *st = src->parent, *dt = dst->parent;
     uint32_t sx = sr ? sr[0] : 0, sy = sr ? sr[1] : 0, w = sr ? sr[2] - sr[0] : src->w, h = sr ? sr[3] - sr[1] : src->h;
     uint32_t dx = dr ? dr[0] : 0, dy = dr ? dr[1] : 0;
+    int32_t full[4] = {0, 0, (int32_t)dst->w, (int32_t)dst->h};
+    if (!dr && sr && (w != dst->w || h != dst->h)) dr = full;                     /* no destination rectangle: all of it */
+    if (!dr && !sr && (src->w != dst->w || src->h != dst->h)) dr = full;
     if (dr && ((uint32_t)(dr[2] - dr[0]) != w || (uint32_t)(dr[3] - dr[1]) != h)) {
+        if (blit_scaled(d, src, sx, sy, w, h, dst, dr, filter != 1)) return;
         static int warned; if (!warned++) fprintf(stderr, "d3d: scaled StretchRect copies unscaled (first %ux%u -> %dx%d)\n", w, h, dr[2] - dr[0], dr[3] - dr[1]);
         if ((uint32_t)(dr[2] - dr[0]) < w) w = dr[2] - dr[0];
         if ((uint32_t)(dr[3] - dr[1]) < h) h = dr[3] - dr[1];
@@ -669,7 +731,7 @@ static void blit_copy(device *d, res *src, const int32_t *sr, res *dst, const in
     [be endEncoding];
     dt->gpu_dirty = 1;
 }
-COM(IDirect3DDevice9, StretchRect, 6) { @autoreleasepool { DEV; blit_copy(d, R(a[1]), a[2] ? P(a[2]) : 0, R(a[3]), a[4] ? P(a[4]) : 0); return 0; } }
+COM(IDirect3DDevice9, StretchRect, 6) { @autoreleasepool { DEV; blit_copy_f(d, R(a[1]), a[2] ? P(a[2]) : 0, R(a[3]), a[4] ? P(a[4]) : 0, a[5]); return 0; } }
 /* (this, src surface, src RECT or 0 = all, dst surface, dst POINT or 0 = 0,0): the rectangle, clipped to both surfaces,
    in whole blocks for compressed formats */
 COM(IDirect3DDevice9, UpdateSurface, 5) {

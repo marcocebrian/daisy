@@ -62,9 +62,18 @@ COM(IDirect3D9, EnumAdapterModes, 5) {
     modes_init(); if (a[3] >= g_nmodes) return D3DERR_INVALIDCALL;
     uint32_t *m = P(a[4]); m[0] = g_modes[a[3]][0]; m[1] = g_modes[a[3]][1]; m[2] = 60; m[3] = a[2]; return D3D_OK;
 }
+/* The display's current mode, as Windows reports it: an exclusive-fullscreen device's mode while there is one (the
+   display was switched to it), otherwise the display's own pixels (a Retina screen's native size; its size in points
+   is what the system draws at, not a mode). A game offers resolutions up to this one and may size full-screen
+   effect textures from it: the size in points made it drop native resolution and place such effects off. */
 COM(IDirect3D9, GetAdapterDisplayMode, 3) {
-    CGRect b = CGDisplayBounds(CGMainDisplayID()); uint32_t *m = P(a[2]);
-    m[0] = b.size.width; m[1] = b.size.height; m[2] = 60; m[3] = 22; return D3D_OK;
+    uint32_t *m = P(a[2]); m[2] = 60; m[3] = 22;
+    extern int pe2_d3d_fullscreen_mode(uint32_t *w, uint32_t *h);
+    if (pe2_d3d_fullscreen_mode(&m[0], &m[1])) return D3D_OK;
+    CGDirectDisplayID dpy = CGMainDisplayID(); CGDisplayModeRef dm = CGDisplayCopyDisplayMode(dpy);
+    if (dm) { m[0] = (uint32_t)CGDisplayModeGetPixelWidth(dm); m[1] = (uint32_t)CGDisplayModeGetPixelHeight(dm); CGDisplayModeRelease(dm); }
+    else { CGRect b = CGDisplayBounds(dpy); m[0] = b.size.width; m[1] = b.size.height; }
+    return D3D_OK;
 }
 COM(IDirect3D9, CheckDeviceType, 6) { return D3D_OK; }
 static int fmt_ok(uint32_t f) {

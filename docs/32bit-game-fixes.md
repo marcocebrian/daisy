@@ -111,6 +111,18 @@ its buffer memory, at the next `Present`. Work already queued keeps what it uses
 textures; buffer memory is reused only once the GPU is done with it). The object itself stays, so a stale handle a
 state block still holds finds an empty resource rather than freed memory; a buffer locked again gets memory again.
 
+**`StretchRect` scales** (`d3d9_device.m` `blit_scaled`). Between rectangles of different sizes it draws the source
+into the destination, point or linear filtered as asked; it copied the top-left part unscaled. Games shrink the frame
+into a small texture for distortion effects (heat haze, smoke, C&C 3's Tiberium glow): they sampled a magnified corner
+of the screen, smeared in long streaks across the view.
+
+**The display mode** (`d3d9_api.m` `GetAdapterDisplayMode`) is an exclusive-fullscreen device's mode while there is
+one, otherwise the display's own pixels. It was the size in points: a game offered resolutions only up to it (so
+native resolution was dropped when options were applied) and placed effects sized from it off.
+
+**Coming back to a fullscreen game** (`w64/win.h` `fs_space_watch`): arriving on the Space that holds its window
+activates it, as switching to a fullscreen game does on Windows; its device stayed lost otherwise and it drew nothing.
+
 **`UpdateSurface`** follows its definition: the source rectangle and destination point (it copied the whole source to
 the corner), clipped to both surfaces, whole blocks for compressed formats, and `D3DERR_INVALIDCALL` instead of a crash
 when a surface has no memory.
@@ -127,8 +139,6 @@ an array of the declared inputs (they produced a shader that did not compile, so
 
 ## Not solved yet
 
-- Long horizontal streaks across the terrain in C&C 3 at its highest detail (shadow maps or projected effects; the
-  border colour and projective division were checked and are right).
 - MSAA: `CheckDeviceMultiSampleType` offers none, so a game's anti-aliasing option stays off.
 - C&C 3 draws at 30 frames per second: its simulation runs at 30 ticks and draws one frame per tick, as on Windows.
   Raising it would speed up the game, not smooth it.
