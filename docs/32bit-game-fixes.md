@@ -65,6 +65,23 @@ from `GetModuleHandleExA`, `GlobalReAlloc`, `wsprintfA/W` (Windows' own small pr
 those Windows itself may fail (process snapshots, NetBIOS, IME candidate lists, overlapped socket receive), which fail
 the same way. Most are thin forms of natives implemented elsewhere.
 
+**Low memory and Metal** (`runtime/lowheap.c` `pages_zero`, `runtime/k32_core.c` `VirtualFree`). Freed low memory
+was zeroed by remapping it in 4 KB pages. A program under Rosetta sees 4 KB pages, but Apple silicon's are 16 KB, and a
+hardware page remapped in 4 KB pieces is memory Metal cannot wrap without copying: `newBufferWithBytesNoCopy` returned
+nil for vertex and index buffers placed there later, and their draws were dropped (pieces of the scene, often after a
+Reset, missing). Only whole 16 KB pages are remapped now; the ends are cleared in place. Direct3D buffer memory is also
+taken at 16 KB alignment, and a refusal is logged ("Metal refused a ... byte buffer").
+
+**Accelerated library exports** (`runtime/loader.c` `accel_for`, `runtime/d3d9_device.m`). A library a game ships may
+hold hot loops that, rewritten and run under Rosetta, are many times slower than on Windows; D3DX converts pixels one at
+a time with x87 arithmetic, which Rosetta emulates slowly. The runtime may implement such a function natively, registered
+under the library's family name (`NATIVE(d3dx9, ...)` serves every `d3dx9_NN.dll`): imports and `GetProcAddress` bind to
+the native, which handles the common cases and calls the library's own code, kept by the loader (`pe2_accel_orig`), for
+the rest. The first is `D3DXLoadSurfaceFromMemory` for 32-bit ARGB/XRGB into a device surface (a fill from one pixel, a
+copy at the same size, a point-filtered scale). C&C 3 fills thousands of textures from a one-pixel source after each
+Reset; D3DX took ten seconds for it on every return to the game. To find such a loop: attach `lldb` while the game is
+slow and interrupt it a few times; the frames are named `m_<module>_L<address>`, and the address leads to the export.
+
 ## Window layer (`w64/`, used by 32-bit programs with a window interface through `runtime/w32glue.m`)
 
 **Exclusive fullscreen** (`w64/win.h` `w64_fullscreen`, `runtime/w32glue.m` `pe2_set_mode`). A Direct3D 9 device with
@@ -121,7 +138,15 @@ one, otherwise the display's own pixels. It was the size in points: a game offer
 native resolution was dropped when options were applied) and placed effects sized from it off.
 
 **Coming back to a fullscreen game** (`w64/win.h` `fs_space_watch`): arriving on the Space that holds its window
-activates it, as switching to a fullscreen game does on Windows; its device stayed lost otherwise and it drew nothing.
+activates it, as switching to a fullscreen game does on Windows; its device stayed lost otherwise and it drew nothing. The fullscreen window is told of the application's activation as on Windows (`WM_ACTIVATEAPP`, `WM_ACTIVATE`,
+`w64/user32.m`), from the application becoming active or inactive rather than only from its window becoming key, which
+could be missed on the way back.
+
+**Texture uploads** (`d3d9_device.m` `upload_sub_rect`). `UnlockRect` uploads only the rectangle `LockRect` named
+(whole blocks for compressed formats), not the whole level: a game that redraws a large texture in small pieces (C&C 3
+rebuilds its map textures cell by cell after a Reset) made thousands of uploads of the full texture. Uploads are staged
+in the frame's transient ring and share one blit pass until the next draw, instead of a new Metal buffer and a break in
+the command stream each. The five-second frame-rate line reports uploads and their size.
 
 **`UpdateSurface`** follows its definition: the source rectangle and destination point (it copied the whole source to
 the corner), clipped to both surfaces, whole blocks for compressed formats, and `D3DERR_INVALIDCALL` instead of a crash
@@ -143,8 +168,25 @@ an array of the declared inputs (they produced a shader that did not compile, so
 (driver 169.21). Games of the time choose their detail from tables that know nothing newer: an unknown card, or the
 7800 GTX reported before, got their lowest settings on GPUs many times faster.
 
+## Diagnostics
+
+- `PE2_TRACE_BURST=n` logs the next `n` calls into the runtime and window messages after each Direct3D `Reset`: what a
+  game does on its way back from the background, without a full trace.
+- `d3d: N fps, D draws/frame, U uploads (M MB)` every five seconds.
+
 ## Not solved yet
 
+- **A white flash over the whole screen** in C&C 3 when a harvester leaves a finished refinery. Not a lost resource (it
+  happens without any Reset). Emulating D3D9's arithmetic in shaders (rcp/rsq/log of 0 give the largest float, 0 times
+  anything is 0, as DXVK's `d3d9.floatEmulation`) did not fix it and broke effects that rely on IEEE infinities (beams
+  and particles stretched across the map), so it was reverted. Next: capture that frame (`PE2_SHOT_DIR`,
+  `PE2_DRAWLOG_FRAME`) and find the draw.
+- **No pause menu on return.** On Windows, C&C 3 shows its pause menu when it comes back from the background; here it
+  resumes. Likely Windows minimises an exclusive-fullscreen device window when it loses focus (`WM_SIZE` with
+  `SIZE_MINIMIZED`, `IsIconic`), which the game reads as "pause"; the window layer does not do that yet.
 - MSAA: `CheckDeviceMultiSampleType` offers none, so a game's anti-aliasing option stays off.
 - C&C 3 draws at 30 frames per second: its simulation runs at 30 ticks and draws one frame per tick, as on Windows.
   Raising it would speed up the game, not smooth it.
+- Not yet tried: LAN games, Kane's Wrath, a fresh conversion through DAISY.app with all of the above.
+- Translated shaders cached in a game's `learn/d3d9` are not regenerated when the translator changes; delete them after
+  changing `d3d9_shader.c`.

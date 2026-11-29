@@ -347,7 +347,7 @@ static id<MTLSamplerState> sampler(device *d, const uint32_t *ss, int levels) {
 }
 
 /* ---------------- transient data ---------------- */
-static uint32_t ring_alloc(device *d, uint32_t size, uint32_t align, void **ptr, id<MTLBuffer> *buf) {
+uint32_t ring_alloc(device *d, uint32_t size, uint32_t align, void **ptr, id<MTLBuffer> *buf) {
     uint32_t off = (d->ring_off + align - 1) & ~(align - 1);
     if (off + size > d->ring[d->ring_idx].length) {
         /* this frame's ring is full: finish the frame's work so far and start the ring over */

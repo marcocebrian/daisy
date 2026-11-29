@@ -82,10 +82,19 @@ static void mouse_apply(void) {   /* main thread */
     CGAssociateMouseAndMouseCursorPosition(!(own && g_clip && g_hide));
     int hide = own && g_hide; if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; }
 }
+static w64win *fs_window(void);
 static void mouse_watch(void) {   /* main thread, once */
     static int once; if (once) return; once = 1; NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; mouse_apply(); }];
-    [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; g_letgo = 0; mouse_apply(); }];
+    /* a fullscreen game hears of its activation as on Windows, from the application's: WM_ACTIVATEAPP and WM_ACTIVATE
+       follow the program going to the background and coming back (Command-Tab, another Space), whatever the key window
+       did. Sent only from the window becoming key, it could be missed on the way back: C&C 3 reset its device and then
+       drew nothing, waiting to be told it was active again */
+    [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; mouse_apply();
+        w64win *f = fs_window(); if (getenv("PE2_TRACE")) fprintf(stderr, "w64: application inactive%s\n", f ? " (fullscreen window told)" : "");
+        if (f) { post(f, 6, 0, 0); post(f, 0x1c, 0, 0); } }];
+    [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; g_letgo = 0; mouse_apply();
+        w64win *f = fs_window(); if (getenv("PE2_TRACE")) fprintf(stderr, "w64: application active%s\n", f ? " (fullscreen window told)" : "");
+        if (f) { [f->win makeKeyAndOrderFront:nil]; post(f, 0x7fe0, 0, 0); } }];
 }
 /* exclusive fullscreen (w64_fullscreen in win.h): the window's picture fills the screen at its aspect, centred; a
    point in the Mac window (origin bottom left) becomes one in the window's own rw x rh */
@@ -99,6 +108,7 @@ static void fs_map(w64win *w, NSPoint *p, double *H) {
     if (p->x < 0) p->x = 0; if (p->x > w->rw - 1) p->x = w->rw - 1; if (p->y < 1) p->y = 1; if (p->y > w->rh) p->y = w->rh;
 }
 static w64win *g_fsw;   /* the window in exclusive fullscreen, if any: screen coordinates are its own */
+static w64win *fs_window(void) { return g_fsw && g_fsw->fs && g_fsw->win ? g_fsw : 0; }
 static void events(int wait) {
     @autoreleasepool { autoclick(); mouse_watch(); NSEvent *e; NSDate *until = wait ? [NSDate dateWithTimeIntervalSinceNow:0.5] : nil;
     while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) { until = nil; w64win *w = of(e.window); if (!w) w = g_focus; int fwd = 1;

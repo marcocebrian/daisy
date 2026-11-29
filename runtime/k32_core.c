@@ -77,7 +77,7 @@ NATIVE(kernel32, VirtualFree, 3) {
     }
     pthread_mutex_unlock(&g_vl);
     uint32_t s = a[0] & ~0xfffu, n = (a[1] + (a[0] & 0xfff) + 0xfff) & ~0xfffu;   /* MEM_DECOMMIT: zero it */
-    mmap(P(s), n, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0);
+    pages_zero(s, n);
     return 1;
 }
 NATIVE(kernel32, VirtualProtect, 4) { if (a[3]) *(uint32_t *)P(a[3]) = 4; return 1; }

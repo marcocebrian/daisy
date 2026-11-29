@@ -48,6 +48,7 @@ static uint16_t rd16(const void *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static void fatal(const char *fmt, const char *a) { fprintf(stderr, "pe2: "); fprintf(stderr, fmt, a); fputc('\n', stderr); exit(70); }
 
 static int g_tracenat = -1;
+volatile int pe2_trace_burst;
 uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
     /* PE2_TRACE_NAT=name1,name2: log only natives whose name contains one of them (a full trace of a running
        game writes gigabytes in minutes) */
@@ -55,6 +56,11 @@ uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
     if (g_tracenat < 0) {
         const char *e = getenv("PE2_TRACE_NAT"); g_tracenat = e != 0;
         while (e && *e && nf < 16) { const char *c = strchr(e, ','); size_t n = c ? (size_t)(c - e) : strlen(e); snprintf(filt[nf++], 48, "%.*s", (int)n, e); e = c ? c + 1 : 0; }
+    }
+    if (pe2_trace_burst > 0) {   /* a burst of calls after an event (PE2_TRACE_BURST=n: n calls after each Direct3D Reset) */
+        pe2_trace_burst--; uint64_t r = g_nat[idx].fn(args);
+        fprintf(stderr, "[burst %u] %s(%#x, %#x, %#x, %#x) = %#llx\n", *teb32(TEB_TID), g_nat[idx].name, args[0], args[1], args[2], args[3], r);
+        return r;
     }
     if (!g_tracenat) return g_nat[idx].fn(args);
     /* PE2_TRACE_FRAMES=from,to: trace only while the client is between those frames ("*" = every native) */
@@ -152,6 +158,24 @@ const char *pe2_module_name(uint32_t h) {
     return 0;
 }
 
+/* Accelerated exports. Some library functions a game ships are hot paths that, rewritten, run far slower than on Windows
+   (D3DX converts pixels one at a time with x87 arithmetic, which Rosetta emulates slowly). The runtime may implement
+   such a function natively for the common cases, registered under the library's family name (d3dx9.dll for every
+   d3dx9_NN.dll). The export then binds to the native, which calls the library's own code, kept here, for the rest. */
+static struct { char name[48]; uint32_t orig; } g_accel[32]; static int g_naccel;
+static uint32_t accel_for(uint32_t base, const char *name, uint32_t orig) {
+    module *m = mod_by_base(base); if (!m || strncasecmp(m->name, "d3dx9_", 6)) return 0;
+    uint32_t a = native_lookup("d3dx9.dll", name, 0); if (!a) return 0;
+    int i = 0; while (i < g_naccel && strcmp(g_accel[i].name, name)) i++;
+    if (i == g_naccel && g_naccel < 32) { snprintf(g_accel[i].name, sizeof g_accel[i].name, "%s", name); g_naccel++; }
+    if (i < 32) g_accel[i].orig = orig;
+    return a;
+}
+uint32_t pe2_accel_orig(const char *name) {
+    for (int i = 0; i < g_naccel; i++) if (!strcmp(g_accel[i].name, name)) return g_accel[i].orig;
+    return 0;
+}
+
 static uint32_t export_of(uint32_t base, const char *name, uint32_t ordinal) {
     uint8_t *img = P(base);
     uint32_t pe = rd32(img + 0x3c), ed = rd32(img + pe + 24 + 96), esz = rd32(img + pe + 24 + 100);
@@ -171,6 +195,7 @@ static uint32_t export_of(uint32_t base, const char *name, uint32_t ordinal) {
         return h ? pe2_get_proc(h, dot + 1, 0) : 0;
     }
     uint32_t c = code_at(base + rva);                      /* a function: its rewritten code; data stays where it is */
+    if (c && name) { uint32_t a = accel_for(base, name, base + rva); if (a) return a; }
     return c ? c : base + rva;
 }
 

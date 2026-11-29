@@ -1,3 +1,4 @@
+#include <string.h>
 /* Memory below 4 GB for everything game code can see: a page allocator over one reserved region, and a
    size-class allocator on top for HeapAlloc/malloc-style requests. */
 #include "pe2.h"
@@ -87,11 +88,22 @@ uint32_t pages_alloc(uint32_t size) {
     return a;   /* fresh from the reservation or zeroed on free, so always zero */
 }
 
+/* zero [addr, addr + size) by remapping. Only whole 16 KB pages are remapped (the hardware page on Apple silicon); the
+   4 KB ends are cleared in place. A program under Rosetta sees 4 KB pages, and a hardware page remapped in 4 KB pieces
+   is no longer memory Metal can use without copying: Direct3D buffers placed there later got no Metal buffer
+   (newBufferWithBytesNoCopy returned nil) and their draws were dropped */
+void pages_zero(uint32_t addr, uint32_t size) {
+    uint32_t lo = (addr + 0x3fff) & ~0x3fffu, hi = (addr + size) & ~0x3fffu;
+    if (hi > lo) {
+        memset(P(addr), 0, lo - addr); memset(P(hi), 0, addr + size - hi);
+        mmap(P(lo), hi - lo, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0);
+    } else memset(P(addr), 0, size);
+}
+
 void pages_free(uint32_t addr, uint32_t size) {
     if (!size || size > MAX_ALLOC || addr < PE2_HEAP_LO || addr + size > PE2_HEAP_HI || addr + size < addr) return;
     size = (size + 0xfff) & ~0xfffu;
-    /* zero by remapping, so the next pages_alloc hands out zeroed memory */
-    mmap(P(addr), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0);
+    pages_zero(addr, size);   /* so the next pages_alloc hands out zeroed memory */
     pthread_mutex_lock(&g_lock);
     uint32_t i = 0;
     while (i < g_nfree && g_free[i].start < addr) i++;
