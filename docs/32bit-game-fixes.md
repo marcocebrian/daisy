@@ -130,6 +130,12 @@ when a surface has no memory.
 **Indexed draws without an index buffer** fail with `D3DERR_INVALIDCALL` as on Windows; handed to Metal they crashed
 the driver.
 
+**Point sprites** (`d3d9_shader.c`, `d3d9_draw.m`). With `D3DRS_POINTSPRITEENABLE` texture coordinate set 0 is the
+position across each sprite (Metal's `point_coord`), and the size is the one the vertex shader writes (`oPts`, or a
+vs_3_0 output declared PSIZE) rather than `D3DRS_POINTSIZE` alone. Each sprite sampled one texel and drew a flat square:
+C&C 3's Tiberium gas and smoke were hard-edged rectangles. The shader key keeps its layout (points 1, sprites 2), so
+recorded shaders stay valid.
+
 **Shaders** (`d3d9_shader.c`). Pixel shader 3.0 input registers indexed by the loop counter (`v[aL + n]`) are read from
 an array of the declared inputs (they produced a shader that did not compile, so the effect was missing).
 

@@ -181,6 +181,7 @@ static id<MTLFunction> shader_function(device *d, res *sh, const shader_key *k0,
         k.depth_mask = dm; k.proj_mask = pm; for (int i = 0; i < 16; i++) k.samp_kind[i] = kinds[i] ? kinds[i] : 2;
         int any = dm || pm; for (int i = 0; i < 16; i++) any |= kinds[i];
         if (any) variant = (uint32_t)fnv64(kinds, 16) ^ dm * 40503u ^ pm * 2654435761u;
+        if (k.points == 2) variant ^= 0x85ebca6bu;                   /* point sprites read their coordinates */
     } else {
         if (k.points) variant ^= 0x9e3779b9u;
         if (sh->info.major >= 3 && ps_for_link) { link = ps_for_link->info.link; variant ^= (uint32_t)fnv64(&link, sizeof link); }
@@ -404,7 +405,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
     /* shader keys */
     memset(k.vk.attr_slot, -1, sizeof k.vk.attr_slot);
     int points = prim == 1;
-    k.vk.points = k.pk.points = points;
+    k.vk.points = points; k.pk.points = points ? (d->s.rs[156] ? 2 : 1) : 0;   /* D3DRS_POINTSPRITEENABLE */
     int nrt = 0; for (int i = 0; i < 4; i++) if (d->rt[i]) { k.rtfmt[i] = (uint32_t)d->rt[i]->parent->tex.pixelFormat; nrt = i + 1; }
     k.vk.num_rt = k.pk.num_rt = nrt;
     res *dsr = d->ds && d->ds->w >= d->rt[0]->w && d->ds->h >= d->rt[0]->h ? d->ds : 0;
@@ -450,7 +451,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
     k.blend[0] = rs[27]; k.blend[1] = rs[19]; k.blend[2] = rs[20]; k.blend[3] = rs[171]; k.blend[4] = rs[206];
     k.blend[5] = rs[207]; k.blend[6] = rs[208]; k.blend[7] = rs[209];
     k.blend[8] = (rs[168] & 0xf) | (rs[190] & 0xf) << 4 | (rs[191] & 0xf) << 8 | (rs[192] & 0xf) << 12;
-    k.blend[9] = points;
+    k.blend[9] = k.pk.points;   /* points, or point sprites: their pixel shaders differ */
     @autoreleasepool {
         begin_pass(d);
         id<MTLRenderPipelineState> p = pipeline(d, &k, el, nel, vs, ps);
