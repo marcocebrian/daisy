@@ -82,6 +82,15 @@ copy at the same size, a point-filtered scale). C&C 3 fills thousands of texture
 Reset; D3DX took ten seconds for it on every return to the game. To find such a loop: attach `lldb` while the game is
 slow and interrupt it a few times; the frames are named `m_<module>_L<address>`, and the address leads to the export.
 
+**LAN games** (`runtime/win_misc.c`, `app/convert.sh`, `tools/daisy64.py`). `gethostbyname` of the machine's own name
+listed 127.0.0.1 with the real addresses. Windows lists loopback only when there is no network; C&C 3 (like other SAGE
+games) sorts the list and takes the first address for LAN play, took 127.0.0.1, and in that case announces its games on
+loopback only (to other copies on the same machine): no other computer saw them. Loopback is now listed only when there is
+no other address, and the game broadcasts to the network (255.255.255.255, ports 8086-8093). macOS also asks before a
+program sends to the local network; until the user allows it, every broadcast fails with "no route to host". Converted
+apps now carry `NSLocalNetworkUsageDescription`, the reason shown in that prompt, and a failed `sendto` is logged with
+`PE2_TRACE_SOCK`.
+
 ## Window layer (`w64/`, used by 32-bit programs with a window interface through `runtime/w32glue.m`)
 
 **Exclusive fullscreen** (`w64/win.h` `w64_fullscreen`, `runtime/w32glue.m` `pe2_set_mode`). A Direct3D 9 device with
@@ -206,6 +215,7 @@ an array of the declared inputs (they produced a shader that did not compile, so
 - MSAA: `CheckDeviceMultiSampleType` offers none, so a game's anti-aliasing option stays off.
 - C&C 3 draws at 30 frames per second: its simulation runs at 30 ticks and draws one frame per tick, as on Windows.
   Raising it would speed up the game, not smooth it.
-- Not yet tried: LAN games, Kane's Wrath, a fresh conversion through DAISY.app with all of the above.
+- LAN: the lobby, hosting and broadcasting work on one Mac; a game between two computers is not yet tried.
+- Not yet tried: Kane's Wrath, a fresh conversion through DAISY.app with all of the above.
 - Translated shaders cached in a game's `learn/d3d9` are not regenerated when the translator changes; delete them after
   changing `d3d9_shader.c`.

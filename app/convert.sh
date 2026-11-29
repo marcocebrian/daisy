@@ -8,6 +8,9 @@
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
 # the app goes where Mac software goes, so Launchpad and Spotlight list it; the program's own files (game data,
 # saves it writes, learned shaders) stay in Application Support, named by Contents/Resources/daisy-root
+# macOS asks before a program sends to the local network (LAN games: broadcasts are refused with "no route to host"
+# until the user allows it); the prompt shows this reason
+LNET="Lets the game find and join games on your local network (LAN play)."
 APPS="${DAISY_APPS:-/Applications}"; [ -w "$APPS" ] || APPS="$HOME/Applications"
 [ -n "$DAISY_TMP" ] && export TMPDIR="$DAISY_TMP/"   # the compiler's own temporary files go with the build, not to the system disk
 install_app() {   # install_app <title> <work folder>: the .app in $1.app moves to $APPS, signed in place
@@ -218,7 +221,7 @@ if [ -d "$MA/Contents/MacOS" ]; then
         /usr/libexec/PlistBuddy -c "Delete :LSRequiresCarbon" "$B/$n.app/Contents/Info.plist" >/dev/null 2>&1
     else
         cp -R "$MA/Contents/Resources/." "$B/data/" 2>/dev/null
-        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/></dict></plist>' "$n" "$n" "$n" > "$B/$n.app/Contents/Info.plist"
+        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/><key>NSLocalNetworkUsageDescription</key><string>%s</string></dict></plist>' "$n" "$n" "$n" "$LNET" > "$B/$n.app/Contents/Info.plist"
     fi
     echo "STAGE Finishing"; echo "PROGRESS 97"
     rm -rf "$B/o" "$B/thin" "$B"/lib[0-9]* "$B/build.log" "$W"; [ -d "$D/data" ] && cp -Rn "$D/data/." "$B/data/" 2>/dev/null   # files the user added to data are kept
@@ -296,7 +299,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     x=$(basename "$exe"); x=$(printf '%s' "${x%.*}" | tr 'A-Z' 'a-z')
     if [ -x "$B/o32/$x" ]; then
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$B/o32/$x" "$B/$n.app/Contents/MacOS/$n"
-        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/></dict></plist>' "$n" "$n" "$n" > "$B/$n.app/Contents/Info.plist"
+        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/><key>NSLocalNetworkUsageDescription</key><string>%s</string></dict></plist>' "$n" "$n" "$n" "$LNET" > "$B/$n.app/Contents/Info.plist"
         mkdir -p "$B/$n.app/Contents/Resources"
     fi
     rm -rf "$B/o32"
