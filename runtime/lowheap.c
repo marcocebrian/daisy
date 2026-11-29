@@ -67,6 +67,8 @@ static void reserve_region(void) {
 
 /* sizes come from game code: anything that would wrap the 32-bit rounding below is refused */
 #define MAX_ALLOC 0x7fff0000u
+static volatile uint64_t g_pages_used;   /* bytes of the low heap handed out (pages_alloc minus pages_free) */
+uint64_t pe2_low_used(void) { return g_pages_used; }
 static uint32_t pages_alloc_locked(uint32_t size) {
     if (!g_free) reserve_region();
     if (size == 0 || size > MAX_ALLOC) return 0;
@@ -76,6 +78,7 @@ static uint32_t pages_alloc_locked(uint32_t size) {
             uint32_t a = g_free[i].start;
             g_free[i].start += size; g_free[i].len -= size;
             if (!g_free[i].len) { memmove(g_free + i, g_free + i + 1, (g_nfree - i - 1) * sizeof(range)); g_nfree--; }
+            g_pages_used += size;
             return a;
         }
     return 0;
@@ -105,6 +108,7 @@ void pages_free(uint32_t addr, uint32_t size) {
     size = (size + 0xfff) & ~0xfffu;
     pages_zero(addr, size);   /* so the next pages_alloc hands out zeroed memory */
     pthread_mutex_lock(&g_lock);
+    g_pages_used -= size;
     uint32_t i = 0;
     while (i < g_nfree && g_free[i].start < addr) i++;
     if (g_nfree + 1 > g_capfree) { g_capfree *= 2; g_free = realloc(g_free, sizeof(range) * g_capfree); }

@@ -142,7 +142,10 @@ buffer a game ever made kept its CPU copies and buffer memory in the 2 GB below 
 in, and its GPU texture. A game that makes and drops them continually ran the low memory out and crashed on the null an
 allocation returned. A texture (with all its surfaces) or a vertex or index buffer whose last reference is released now
 waits until nothing has it bound (binding takes no reference here), then gives back its CPU copies, its GPU texture and
-its buffer memory, at the next `Present`. Work already queued keeps what it uses (command buffers retain their
+its buffer memory, at the next `Present`. A standalone surface (`CreateOffscreenPlainSurface`, `CreateRenderTarget`, `CreateDepthStencilSurface`) is a
+one-level texture the program never sees; that texture held a reference of its own, so no such surface was ever freed:
+C&C 3's LAN lobby makes and drops hundreds a second and ran the low memory out in two minutes. The frame-rate line reports
+the low memory in use (`low memory N MB`). Work already queued keeps what it uses (command buffers retain their
 textures; buffer memory is reused only once the GPU is done with it). The object itself stays, so a stale handle a
 state block still holds finds an empty resource rather than freed memory; a buffer locked again gets memory again.
 
@@ -216,6 +219,8 @@ an array of the declared inputs (they produced a shader that did not compile, so
 - C&C 3 draws at 30 frames per second: its simulation runs at 30 ticks and draws one frame per tick, as on Windows.
   Raising it would speed up the game, not smooth it.
 - LAN: the lobby, hosting and broadcasting work on one Mac; a game between two computers is not yet tried.
+- Each Direct3D object keeps a 48-byte record in low memory after it is freed (so a stale handle never reaches freed
+  memory): a program that makes hundreds of objects a second grows by about 0.1 MB a second (C&C 3's LAN lobby).
 - Not yet tried: Kane's Wrath, a fresh conversion through DAISY.app with all of the above.
 - Translated shaders cached in a game's `learn/d3d9` are not regenerated when the translator changes; delete them after
   changing `d3d9_shader.c`.

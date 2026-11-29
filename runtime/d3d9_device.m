@@ -206,6 +206,11 @@ static res *surface_for(res *t, uint32_t level, uint32_t face) {
 static res *surf_create(device *d, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage) {
     res *t = tex_create(d, K_TEX, w, h, 1, 1, usage, fmt, 0);
     if (!t) return 0;
+    /* a standalone surface (CreateOffscreenPlainSurface, CreateRenderTarget, CreateDepthStencilSurface) is a one-level
+       texture the program never sees: only the surface holds a reference, so releasing it frees both. The hidden
+       texture kept the reference it was made with, and no surface of this kind was ever freed: C&C 3's LAN lobby makes
+       and drops hundreds a second and ran the low memory out in two minutes */
+    t->ref = 0;
     res *s = surface_for(t, 0, 0); s->ref = 1;
     return s;
 }
@@ -526,7 +531,7 @@ static uint32_t present(device *d) {
         g_frames++;
         double now = CACurrentMediaTime();
         if (!g_t0) g_t0 = now;
-        if (now - g_t0 >= 5.0) { fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB)\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20); g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        if (now - g_t0 >= 5.0) { { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20); } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();
