@@ -9,7 +9,7 @@
 typedef WINAPI64 int64_t (*wndproc)(void *, uint32_t, uint64_t, int64_t);
 typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; int32_t x, y; } msg64;
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
-typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold; int fs, fsx, fsy, fsw, fsh; } w64win;   /* fs: exclusive fullscreen, the Mac frame it had */
+typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold; int fs, fsx, fsy, fsw, fsh; int iconic; } w64win;   /* fs: exclusive fullscreen, the Mac frame it had; iconic: minimised as Windows does an inactive fullscreen window */
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -91,10 +91,16 @@ static void mouse_watch(void) {   /* main thread, once */
        drew nothing, waiting to be told it was active again */
     [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; mouse_apply();
         w64win *f = fs_window(); if (getenv("PE2_TRACE")) fprintf(stderr, "w64: application inactive%s\n", f ? " (fullscreen window told)" : "");
-        if (f) { post(f, 6, 0, 0); post(f, 0x1c, 0, 0); } }];
+        /* and, as Windows does with an exclusive-fullscreen window whose program goes to the background, it is
+           minimised (IsIconic, WM_SIZE SIZE_MINIMIZED) and restored on the way back; the Mac window itself stays. Games
+           read that as "paused": C&C 3 shows its pause menu on return */
+        { extern volatile int pe2_trace_burst __attribute__((weak)); if (&pe2_trace_burst && getenv("PE2_TRACE_BURST")) pe2_trace_burst = atoi(getenv("PE2_TRACE_BURST")); }
+        { extern void pe2_input_focus(int) __attribute__((weak)); if (pe2_input_focus) pe2_input_focus(0); }
+        if (f) { post(f, 6, 0x10000, 0); post(f, 0x1c, 0, 0); f->iconic = 1; post(f, 5, 1, 0); } }];
     [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; g_letgo = 0; mouse_apply();
         w64win *f = fs_window(); if (getenv("PE2_TRACE")) fprintf(stderr, "w64: application active%s\n", f ? " (fullscreen window told)" : "");
-        if (f) { [f->win makeKeyAndOrderFront:nil]; post(f, 0x7fe0, 0, 0); } }];
+        { extern void pe2_input_focus(int) __attribute__((weak)); if (pe2_input_focus) pe2_input_focus(1); }
+        if (f) { [f->win makeKeyAndOrderFront:nil]; if (f->iconic) { f->iconic = 0; post(f, 5, 0, (int64_t)((uint32_t)(f->rh & 0xffff) << 16 | (f->rw & 0xffff))); } post(f, 0x7fe0, 0, 0); } }];
 }
 /* exclusive fullscreen (w64_fullscreen in win.h): the window's picture fills the screen at its aspect, centred; a
    point in the Mac window (origin bottom left) becomes one in the window's own rw x rh */

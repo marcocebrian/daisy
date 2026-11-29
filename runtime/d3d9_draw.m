@@ -578,12 +578,18 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
             }
         }
         d->draws++;
+        /* PE2_SKIP_SHADER=vs_<hash>,ps_<hash>,...: drop draws that use one of those shaders (diagnostic: which effect
+           makes an artifact; the names are the draw log's vsname/psname) */
+        { static const char *sk = (const char *)-1; if (sk == (const char *)-1) sk = getenv("PE2_SKIP_SHADER");
+          if (sk) { char nm[24]; if (vs) { snprintf(nm, sizeof nm, "vs_%016llx", fnv64(vs->code, 4 * vs->ncode)); if (strstr(sk, nm)) return D3D_OK; }
+                    if (ps) { snprintf(nm, sizeof nm, "ps_%016llx", fnv64(ps->code, 4 * ps->ncode)); if (strstr(sk, nm)) return D3D_OK; } } }
         /* PE2_SKIP_TEX=WxH: drop draws whose texture 0 has that size (diagnostic: which draws make an artifact) */
         if (getenv("PE2_SKIP_TEX") && R(s->tex[0])) { char sz[32]; snprintf(sz, sizeof sz, "%ux%u", R(s->tex[0])->w, R(s->tex[0])->h); if (!strcmp(sz, getenv("PE2_SKIP_TEX"))) return D3D_OK; }
         /* PE2_DRAWLOG_TEX=WxH: log the first 3 draws whose texture 0 has that size, whatever the frame */
         static int texlog_left = 3; int texlog = 0;
         if (getenv("PE2_DRAWLOG_TEX") && texlog_left > 0 && R(s->tex[0])) { char sz[32]; snprintf(sz, sizeof sz, "%ux%u", R(s->tex[0])->w, R(s->tex[0])->h); if (!strcmp(sz, getenv("PE2_DRAWLOG_TEX"))) { texlog = 1; texlog_left--; } }
-        if (texlog || (drawlog >= 0 && pe2_frame_no() == (uint64_t)drawlog)) {
+        extern uint64_t pe2_drawlog_until;
+        if (texlog || (drawlog >= 0 && pe2_frame_no() == (uint64_t)drawlog) || pe2_frame_no() < pe2_drawlog_until) {
             fprintf(stderr, "draw %llu: vs %u ps %u(%d.%d) prim %u n %u idx %d up %d | rt0 %ux%u fmt %#x ds %s | blend %u %u/%u zen %u zw %u zf %u cull %u at %u/%u fog %u | vp %u,%u %ux%u | tex",
                     d->draws, k.vs, k.ps, ps ? ps->info.major : 0, ps ? ps->info.minor : 0, prim, count, indexed, up_vb != 0,
                     d->rt[0]->w, d->rt[0]->h, d->rt[0]->fmt, dsr ? "yes" : "no", rs[27], rs[19], rs[20], rs[7], rs[14], rs[23], rs[22], rs[15], rs[24], rs[28],

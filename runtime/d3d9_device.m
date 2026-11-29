@@ -486,12 +486,19 @@ static void dump_frame(device *d, uint64_t n) {
     fprintf(stderr, "d3d: wrote %s\n", path);
 }
 static uint64_t g_total_frames;
+uint64_t pe2_drawlog_until;   /* frames below this are logged draw by draw (PE2_DRAWLOG_TRIGGER) */
 uint64_t pe2_frame_no(void) { return g_total_frames; }
 static uint32_t present(device *d) {
     @autoreleasepool {
         enc_end(d); cmd_begin(d);
         g_total_frames++;
         if (g_total_frames % 600 == 2 && getenv("PE2_LAYER_TRACE") && pe2_layer_trace) pe2_layer_trace(d->layer);   /* where the game's layer is */
+        /* PE2_DRAWLOG_TRIGGER=<file>: when the file appears (touch it), log every draw of the next PE2_DRAWLOG_FRAMES
+           frames (60) and, with PE2_SHOT_DIR, keep every 3rd frame's picture: an artifact that comes and goes is caught
+           while it happens */
+        { static const char *trig = (const char *)-1; if (trig == (const char *)-1) trig = getenv("PE2_DRAWLOG_TRIGGER");
+          if (trig && !access(trig, F_OK)) { unlink(trig); pe2_drawlog_until = g_total_frames + (getenv("PE2_DRAWLOG_FRAMES") ? atoi(getenv("PE2_DRAWLOG_FRAMES")) : 60); fprintf(stderr, "d3d: drawlog frames %llu..%llu\n", g_total_frames, pe2_drawlog_until); }
+          if (g_total_frames < pe2_drawlog_until) { fprintf(stderr, "d3d: frame %llu\n", g_total_frames); if (getenv("PE2_SHOT_DIR") && g_total_frames % 3 == 0) dump_frame(d, g_total_frames); } }
         if (getenv("PE2_SHOT_DIR")) { int every = getenv("PE2_SHOT_EVERY") ? atoi(getenv("PE2_SHOT_EVERY")) : 300; if (every > 0 && g_total_frames % every == 0) dump_frame(d, g_total_frames); }
         if (pe2_present_surface && pe2_present_surface(d->layer, d->bb->parent->tex, d->cmd, 0)) goto shown;
         id<CAMetalDrawable> dr = [d->layer nextDrawable];

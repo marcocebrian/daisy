@@ -219,7 +219,8 @@ static void reg_name(gen *g, char *o, size_t cap, uint32_t tok, int is_dst, cons
                 int rt = regtype(pr->rel), comp = (pr->rel >> 16) & 3;
                 idx = rt == R_LOOP ? "aL" : comp == 0 ? "a0.x" : comp == 1 ? "a0.y" : comp == 2 ? "a0.z" : "a0.w";
             }
-            snprintf(o, cap, "C[clamp(%s + %d, 0, 255)]", idx, base);
+            if (base < 256) snprintf(o, cap, "d3d_crel(C, %s + %d)", idx, base);
+            else snprintf(o, cap, "C[clamp(%s + %d, 0, 255)]", idx, base);
         } else if (base < 256 && p->defc_set[base]) snprintf(o, cap, "D%d", base);
         else snprintf(o, cap, "C[%d]", base);
         break;
@@ -603,9 +604,23 @@ int attr_slot_for(int usage, int index) {
     default: return -1;
     }
 }
+/* Relative constant reads (c[a0.x + n]) as D3D9 makes them: a register the shader defines itself (def) reads that value,
+   as the hardware loads defined constants into the same register file the index reaches; any other register in range
+   reads the program's constant; an index outside the file reads 0, as on the hardware (and in Wine and DXVK). Clamping
+   the index into C[] instead made C&C 3's particles take their quad corners (defined in the shader at c21..c24 and
+   reached as c[a0.w + 16]) from whatever the game had last set there: a refinery's dust became beams and sheets
+   across the whole view. */
+static void gen_crel(sb *b, const prog *p) {
+    if (!p->uses_rel_c) return;
+    sbf(b, "static inline float4 d3d_crel(constant float4 *C, int i) {\n    switch (i) {\n");
+    for (int i = 0; i < 256; i++) if (p->defc_set[i])
+        sbf(b, "    case %d: return float4(%.9g, %.9g, %.9g, %.9g);\n", i, p->defc[i][0], p->defc[i][1], p->defc[i][2], p->defc[i][3]);
+    sbf(b, "    default: return uint(i) < %uu ? C[i] : float4(0.0);\n    }\n}\n", p->ps ? 224u : 256u);
+}
 static char *gen_vs(prog *p, const shader_key *key, const vlink *pslink) {
     sb b = {0}; gen g = {p, &b, key, 0, ""};
     sbf(&b, "%s", PRELUDE);
+    gen_crel(&b, p);
     vout outs[32]; int nout = vs_outputs(p, outs);
     /* the varying struct carries everything the vs writes and everything the paired ps reads */
     vout all[48]; int nall = 0;
@@ -682,6 +697,7 @@ static char *gen_vs(prog *p, const shader_key *key, const vlink *pslink) {
 static char *gen_ps(prog *p, const shader_key *key) {
     sb b = {0}; gen g = {p, &b, key, 0, ""};
     sbf(&b, "%s", PRELUDE);
+    gen_crel(&b, p);
     sbf(&b, "struct PSIn {\n    float4 pos [[position]];\n");
     int ninp = 0;
     if (p->major >= 3) {

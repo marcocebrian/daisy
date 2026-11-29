@@ -96,6 +96,15 @@ game's device window and main window may differ). Without this, clicks landed at
 **Native resolutions** (`runtime/d3d9_api.m`). The adapter's mode list adds the Mac display's own sizes (its pixels and
 its points), so a game can run at a Retina screen's native resolution.
 
+**A fullscreen window minimised in the background** (`w64/user32.m`, `w64/win.h` `IsIconic`). As Windows does with an
+exclusive-fullscreen window whose program goes to the background, it is minimised (`IsIconic` true, `WM_SIZE
+SIZE_MINIMIZED`, `WM_ACTIVATE` with the minimised flag) and restored on the way back (`WM_SIZE SIZE_RESTORED`); the Mac
+window itself stays. Games poll `IsIconic` to stop drawing and simulating while away (C&C 3 calls it every frame).
+
+**DirectInput and focus** (`runtime/client_misc.c`). A `DISCL_FOREGROUND` device is unacquired when its program is
+deactivated: the next read returns `DIERR_INPUTLOST`, and `Acquire` fails with `DIERR_OTHERAPPHASPRIO` until the program
+is active again, as on Windows. Before, input kept flowing to a program in the background.
+
 **DirectInput** (`runtime/w32glue.m`, `w64/user32.m`). In the full window layer DirectInput read no keys or motion.
 The event loop now feeds it: keys as DirectInput scancodes in order (extended keys as `0x80 | code`), mouse motion
 accumulated, buttons with presses shorter than one read kept, the wheel.
@@ -161,6 +170,14 @@ vs_3_0 output declared PSIZE) rather than `D3DRS_POINTSIZE` alone. Each sprite s
 C&C 3's Tiberium gas and smoke were hard-edged rectangles. The shader key keeps its layout (points 1, sprites 2), so
 recorded shaders stay valid.
 
+**Relative constant reads** (`d3d9_shader.c` `gen_crel`). `c[a0.x + n]` reads, as on D3D9 hardware, the value the
+shader defines itself (`def`) for a register it defines, the program's constant for any other register, and 0 outside
+the register file (as Wine and DXVK). The index was clamped into the program's constants, so a shader that keeps a table
+in its own definitions read whatever the game had last set there instead: C&C 3's particles take their quad corners from
+`def c21..c24` through `c[a0.w + 16]`, and the smoke and dust of a finished refinery became beams and a sheet of haze
+over the whole view as the harvester came out (the "white flash"). Shaders cached in a game's `learn/d3d9` were
+translated before; delete them after updating.
+
 **Shaders** (`d3d9_shader.c`). Pixel shader 3.0 input registers indexed by the loop counter (`v[aL + n]`) are read from
 an array of the declared inputs (they produced a shader that did not compile, so the effect was missing).
 
@@ -173,17 +190,19 @@ an array of the declared inputs (they produced a shader that did not compile, so
 - `PE2_TRACE_BURST=n` logs the next `n` calls into the runtime and window messages after each Direct3D `Reset`: what a
   game does on its way back from the background, without a full trace.
 - `d3d: N fps, D draws/frame, U uploads (M MB)` every five seconds.
+- `PE2_DRAWLOG_TRIGGER=<file>`: when the file appears (`touch` it), every draw of the next `PE2_DRAWLOG_FRAMES` frames
+  (60) is logged and, with `PE2_SHOT_DIR`, every third frame saved as a picture. Catches an artifact that lasts a moment.
+- `PE2_SKIP_SHADER=vs_<hash>,ps_<hash>`: drop the draws that use those shaders (names as in the draw log), to find the
+  effect behind an artifact by bisection.
+- `W64_MSGLOG=1`: log every message dispatched to a window (mouse motion aside).
 
 ## Not solved yet
 
-- **A white flash over the whole screen** in C&C 3 when a harvester leaves a finished refinery. Not a lost resource (it
-  happens without any Reset). Emulating D3D9's arithmetic in shaders (rcp/rsq/log of 0 give the largest float, 0 times
-  anything is 0, as DXVK's `d3d9.floatEmulation`) did not fix it and broke effects that rely on IEEE infinities (beams
-  and particles stretched across the map), so it was reverted. Next: capture that frame (`PE2_SHOT_DIR`,
-  `PE2_DRAWLOG_FRAME`) and find the draw.
-- **No pause menu on return.** On Windows, C&C 3 shows its pause menu when it comes back from the background; here it
-  resumes. Likely Windows minimises an exclusive-fullscreen device window when it loses focus (`WM_SIZE` with
-  `SIZE_MINIMIZED`, `IsIconic`), which the game reads as "pause"; the window layer does not do that yet.
+- **No pause menu on return.** On Windows C&C 3 is said to show its pause menu when it comes back from the background;
+  here it resumes (Escape opens the menu normally). The window is now minimised in the background and DirectInput loses
+  its devices, as on Windows, and the game receives `WM_ACTIVATEAPP`, `WM_ACTIVATE` and `WM_SIZE` in the Windows order,
+  yet it does not pause: its `WM_ACTIVATEAPP` handler pauses through an object (at 0xbe1a24 in 1.9) that is null in a
+  skirmish here. Not yet known whether that object exists on Windows or the menu comes from elsewhere.
 - MSAA: `CheckDeviceMultiSampleType` offers none, so a game's anti-aliasing option stays off.
 - C&C 3 draws at 30 frames per second: its simulation runs at 30 ticks and draws one frame per tick, as on Windows.
   Raising it would speed up the game, not smooth it.
