@@ -138,11 +138,13 @@ COM(IDirectInputDevice8A, GetDeviceData, 5) {
             pe2_mouse_press[b] = 0; EMIT(12 + b, pe2_mouse_btn[b]); d->lastbtn[b] = pe2_mouse_btn[b]; }
     }
     *(uint32_t *)P(a[3]) = n < cap ? n : cap;
+    if (n && getenv("PE2_INPUTLOG")) { fprintf(stderr, "pe2: DInput %s read %u:", d->kind == 1 ? "keys" : "mouse", n < cap ? n : cap);
+        for (uint32_t i = 0; out && i < n && i < cap && i < 6; i++) { uint32_t *e = (uint32_t *)(out + i * osz); fprintf(stderr, " %#x=%d", e[0], (int32_t)e[1]); } fputc('\n', stderr); }
     return 0;
 }
 COM(IDirectInputDevice8A, SetDataFormat, 2) { return 0; }
 COM(IDirectInputDevice8A, SetEventNotification, 2) { return 0; }
-COM(IDirectInputDevice8A, SetCooperativeLevel, 3) { didev *d = P(a[0]); d->exclusive = a[2] & 1; return 0; }
+COM(IDirectInputDevice8A, SetCooperativeLevel, 3) { didev *d = P(a[0]); d->exclusive = a[2] & 1; if (getenv("PE2_INPUTLOG")) fprintf(stderr, "pe2: DInput kind %u cooperative %#x\n", d->kind, a[2]); return 0; }
 COM(IDirectInputDevice8A, GetDeviceInfo, 2) { uint32_t *i = P(a[1]); uint32_t sz = i[0]; memset(i + 1, 0, sz - 4); return 0; }
 COM(IDirectInputDevice8A, GetObjectInfo, 4) { return 0x80070057; }
 COM(IDirectInputDevice8A, Poll, 1) { pump_if_main(); return 1; }   /* DI_NOEFFECT */

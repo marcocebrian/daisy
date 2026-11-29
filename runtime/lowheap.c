@@ -136,7 +136,7 @@ void *lo_alloc(uint32_t size, int zero) {
     if (c == LARGE) {
         uint32_t a = pages_alloc_locked(need);
         pthread_mutex_unlock(&g_lock);
-        if (!a) return 0;
+        if (!a) { static int said; if (said++ < 5) fprintf(stderr, "pe2: low memory (below 4 GB) exhausted: %u bytes not available\n", size); return 0; }
         blk = P(a);
         ((uint32_t *)blk)[0] = size; ((uint32_t *)blk)[1] = LARGE;
         return blk + 16;                         /* fresh pages are zero */

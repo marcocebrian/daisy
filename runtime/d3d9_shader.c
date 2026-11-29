@@ -203,7 +203,11 @@ static void reg_name(gen *g, char *o, size_t cap, uint32_t tok, int is_dst, cons
     case R_TEMP: case R_TEMPF16: snprintf(o, cap, "r%d", n); break;
     case R_INPUT:
         if (p->ps) {
-            if (p->major >= 3 && pr && pr->has_rel) { snprintf(o, cap, "vin_rel_unsupported"); break; }
+            if (p->major >= 3 && pr && pr->has_rel) {      /* v[aL + n]: the inputs as an array (VIN, made in the prologue) */
+                int rt = regtype(pr->rel), comp = (pr->rel >> 16) & 3;
+                const char *idx = rt == R_LOOP ? "aL" : comp == 0 ? "a0.x" : comp == 1 ? "a0.y" : comp == 2 ? "a0.z" : "a0.w";
+                snprintf(o, cap, "VIN[clamp(int(%s) + %d, 0, 15)]", idx, n); break;
+            }
             snprintf(o, cap, "v%d", n);
         } else snprintf(o, cap, "v%d", n);
         break;
@@ -702,7 +706,14 @@ static char *gen_ps(prog *p, const shader_key *key) {
     declare_temps(&g);
     sbf(&b, "    float4 vPos = float4(in.pos.xy, 0.0, 0.0); float4 vFace = float4(vFaceB ? 1.0 : -1.0); (void)vPos; (void)vFace;\n");
     sbf(&b, "    float tm[3] = {0.0, 0.0, 0.0}; (void)tm;\n");
-    if (p->major >= 3) { for (int i = 0; i < 16; i++) if (p->pin[i].used) sbf(&b, "    float4 v%d = in.v%d;\n", i, i); }
+    if (p->major >= 3) {
+        for (int i = 0; i < 16; i++) if (p->pin[i].used) sbf(&b, "    float4 v%d = in.v%d;\n", i, i);
+        /* a shader that indexes its inputs (v[aL + n]) reads them from an array; inputs it does not declare are 0 */
+        int rel = 0;
+        for (int k = 0; k < p->nins && !rel; k++) for (int j = 0; j < p->ins[k].nsrc; j++)
+            if (regtype(p->ins[k].src[j].tok) == R_INPUT && p->ins[k].src[j].has_rel) { rel = 1; break; }
+        if (rel) { sbf(&b, "    float4 VIN[16] = {"); for (int i = 0; i < 16; i++) { if (p->pin[i].used) sbf(&b, "%sv%d", i ? ", " : "", i); else sbf(&b, "%sfloat4(0.0)", i ? ", " : ""); } sbf(&b, "};\n"); }
+    }
     else {
         for (int i = 0; i < 2; i++) sbf(&b, "    float4 v%d = %s;\n", i, p->pin[i].used ? (i ? "saturate(in.v1)" : "saturate(in.v0)") : "float4(0.0)");
         for (int i = 0; i < 8; i++) {

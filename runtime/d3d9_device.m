@@ -6,6 +6,7 @@
  * draw or clear for the bound targets and closes when targets change, an upload needs a blit, or the frame ends.
  */
 #include "d3d9_priv.h"
+#import <AppKit/AppKit.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -315,6 +316,7 @@ static void make_backbuffer(device *d) {
     d->layer.drawableSize = CGSizeMake(w, h); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now */
     extern void pe2_set_mode(gp, int, int);
     if (!d->pp[8]) pe2_set_mode(d->hwnd, w, h);      /* exclusive fullscreen: the display is now this mode */
+    else pe2_set_mode(d->hwnd, 0, 0);               /* windowed (again, after a Reset)  */
     set_default_viewport(d);
 }
 COM(IDirect3D9, CreateDevice, 7) {
@@ -349,8 +351,21 @@ COM(IDirect3D9, CreateDevice, 7) {
 COM(IDirect3DDevice9, QueryInterface, 3) { PUTOBJ(a[2], a[0]); return 0; }
 COM(IDirect3DDevice9, AddRef, 1) { return ++((uint32_t *)P(a[0]))[CO_REF]; }
 COM(IDirect3DDevice9, Release, 1) { uint32_t *o = P(a[0]); return o[CO_REF] ? --o[CO_REF] : 0; }
-COM(IDirect3DDevice9, TestCooperativeLevel, 1) { return D3D_OK; }
-COM(IDirect3DDevice9, GetAvailableTextureMem, 1) { return 256u << 20; }
+/* A lost device, as Windows makes one: an exclusive-fullscreen device (Windowed = FALSE) is lost while its program is
+   not the active one (Command-Tab, another Space). TestCooperativeLevel and Present then say D3DERR_DEVICELOST and Reset
+   fails the same way; once the program is active again they say D3DERR_DEVICENOTRESET until it calls Reset. A game
+   releases its D3DPOOL_DEFAULT resources on the first and creates them again after the Reset: without these answers it
+   went on drawing with what it had just released. A windowed device is never lost. */
+#define D3DERR_DEVICELOST     0x88760868u
+#define D3DERR_DEVICENOTRESET 0x88760869u
+static int g_lost;
+static uint32_t dev_state(device *d) {
+    if (!d || d->pp[8]) return D3D_OK;
+    if (!NSApp.isActive) { if (!g_lost && getenv("PE2_TRACE")) fprintf(stderr, "d3d: device lost (program inactive)\n"); g_lost = 1; return D3DERR_DEVICELOST; }
+    return g_lost ? D3DERR_DEVICENOTRESET : D3D_OK;
+}
+COM(IDirect3DDevice9, TestCooperativeLevel, 1) { return dev_state(g_dev); }
+COM(IDirect3DDevice9, GetAvailableTextureMem, 1) { return 768u << 20; }   /* the GeForce 8800 GTX the adapter reports */
 COM(IDirect3DDevice9, EvictManagedResources, 1) { return D3D_OK; }
 extern uint32_t pe2_d3d9_obj;
 COM(IDirect3DDevice9, GetDirect3D, 2) { PUTOBJ(a[1], pe2_d3d9_obj); if (pe2_d3d9_obj) ((uint32_t *)P(pe2_d3d9_obj))[CO_REF]++; return pe2_d3d9_obj ? D3D_OK : D3DERR_INVALIDCALL; }
@@ -460,11 +475,14 @@ static uint32_t present(device *d) {
     }
     return D3D_OK;
 }
-COM(IDirect3DDevice9, Present, 5) { return present(g_dev); }
-COM(D3DSwap, Present, 6) { return present(g_dev); }
+static void free_pending(device *d);   /* resource lifetime, below */
+COM(IDirect3DDevice9, Present, 5) { if (dev_state(g_dev)) { pe2_pump_events(); return D3DERR_DEVICELOST; } free_pending(g_dev); return present(g_dev); }
+COM(D3DSwap, Present, 6) { if (dev_state(g_dev)) { pe2_pump_events(); return D3DERR_DEVICELOST; } free_pending(g_dev); return present(g_dev); }
 COM(IDirect3DDevice9, GetBackBuffer, 5) { DEV; d->bb->ref++; PUTOBJ(a[4], d->bb->obj); return D3D_OK; }
 COM(IDirect3DDevice9, Reset, 2) {
     @autoreleasepool { DEV; uint32_t ppv[14]; pp_in(ppv, P(a[1])); uint32_t *pp = ppv;
+    if (dev_state(d) == D3DERR_DEVICELOST) return D3DERR_DEVICELOST;   /* still in the background: Windows refuses too */
+    g_lost = 0;
     fprintf(stderr, "d3d: Reset %ux%u fmt %u windowed %u\n", pp[0], pp[1], pp[2], pp[8]);
     cmd_commit(d, 1);
     memcpy(d->pp, pp, 56);
@@ -493,10 +511,53 @@ static res *buf_create(device *d, int kind, uint32_t len, uint32_t usage, uint32
 COM(IDirect3DDevice9, CreateVertexBuffer, 7) { @autoreleasepool { DEV; return out_obj(a[5], buf_create(d, K_VB, a[1], a[2], a[3], a[4])); } }
 COM(IDirect3DDevice9, CreateIndexBuffer, 7) { @autoreleasepool { DEV; return out_obj(a[5], buf_create(d, K_IB, a[1], a[2], a[3], a[4])); } }
 
+/* Resource lifetime. Release freed nothing, so every texture and buffer a game ever made stayed: their CPU copies and
+   buffer memory below 4 GB (where the program's own heap is too) and their GPU textures. A game that makes and drops
+   them all the time (C&C 3: thousands a session) ran the low memory out and crashed on the null an allocation
+   returned. A texture (with all its surfaces) or a vertex or index buffer whose last reference is released now waits on
+   a list until nothing has it bound (binding takes no reference here), then gives back its CPU copies, its GPU texture
+   and its buffer memory. Work already queued keeps what it uses: command buffers retain their textures, and buffer
+   memory is reused only after the GPU is done with it (bk_new, last_use). The object itself stays, so a stale handle a
+   state block still holds finds an empty resource rather than freed memory. */
+static res **g_pend; static uint32_t g_npend, g_cpend;
+static res *top_res(res *r) { return r && (r->kind == K_SURF || r->kind == K_VOLUME) && r->parent ? r->parent : r; }
+static int unreferenced(res *t) {
+    if (t->ref) return 0;
+    if (t->sub_obj) { uint32_t n = t->levels * (t->faces ? t->faces : 1); for (uint32_t i = 0; i < n; i++) if (t->sub_obj[i] && R(t->sub_obj[i])->ref) return 0; }
+    return 1;
+}
+static int in_use(device *d, res *t) {
+    if (!d) return 1;
+    if (top_res(d->bb) == t || top_res(d->ds_auto) == t || top_res(d->ds) == t) return 1;
+    for (int i = 0; i < 4; i++) if (top_res(d->rt[i]) == t) return 1;
+    for (int i = 0; i < 20; i++) if (d->s.tex[i] && top_res(R(d->s.tex[i])) == t) return 1;
+    for (int i = 0; i < 16; i++) if (d->s.stream[i] && R(d->s.stream[i]) == t) return 1;
+    return d->s.indices && R(d->s.indices) == t;
+}
+static void res_released(res *r) {
+    res *t = top_res(r);
+    if (t->dead || !unreferenced(t)) return;
+    if (t->kind != K_TEX && t->kind != K_CUBE && t->kind != K_VOL && t->kind != K_VB && t->kind != K_IB) return;
+    if (g_npend == g_cpend) { g_cpend = g_cpend ? 2 * g_cpend : 256; g_pend = realloc(g_pend, g_cpend * sizeof *g_pend); }
+    t->dead = 1; g_pend[g_npend++] = t;
+}
+static void free_pending(device *d) {   /* at each Present */
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < g_npend; i++) {
+        res *t = g_pend[i];
+        if (!unreferenced(t)) { t->dead = 0; continue; }          /* referenced again */
+        if (in_use(d, t)) { g_pend[k++] = t; continue; }
+        if (t->kind == K_VB || t->kind == K_IB) { if (t->bk) { bk_retire(d, t->bk); t->bk = 0; } continue; }
+        if (t->shadow) { uint32_t n = t->levels * (t->faces ? t->faces : 1); for (uint32_t j = 0; j < n; j++) if (t->shadow[j]) { lo_free(t->shadow[j]); t->shadow[j] = 0; } }
+        if (t->view) { [t->view release]; t->view = nil; }
+        if (t->tex) { [t->tex release]; t->tex = nil; }
+    }
+    g_npend = k;
+}
 #define RESCOMMON(I) \
     COM(I, QueryInterface, 3) { PUTOBJ(a[2], a[0]); R(a[0])->ref++; return 0; } \
     COM(I, AddRef, 1) { return ++R(a[0])->ref; } \
-    COM(I, Release, 1) { res *r = R(a[0]); if (r->ref) r->ref--; return r->ref; } \
+    COM(I, Release, 1) { res *r = R(a[0]); if (r->ref && !--r->ref) res_released(r); return r->ref; } \
     COM(I, GetDevice, 2) { PUTOBJ(a[1], g_dev->obj); return D3D_OK; } \
     COM(I, SetPrivateData, 5) { return D3D_OK; } \
     COM(I, GetPrivateData, 4) { return 0x88760866u; } \
@@ -571,6 +632,7 @@ COM(D3DSurface, ReleaseDC, 2) { return 0; }
 
 static uint32_t buf_lock(res *b, uint32_t off, gp pp, uint32_t flags) {
     device *d = g_dev;
+    if (!b->bk && !(b->bk = bk_new(d, b->size))) return 0x8876017Cu;   /* freed after a release (free_pending): memory again; D3DERR_OUTOFVIDEOMEMORY */
     if (flags & 0x2000) {
         if (b->bk->last_use > atomic_load(&d->done)) { backing *nb = bk_new(d, b->size); if (nb) { bk_retire(d, b->bk); b->bk = nb; } }
     } else if (!(flags & 0x1000) && !(flags & 0x10)) {
@@ -608,11 +670,24 @@ static void blit_copy(device *d, res *src, const int32_t *sr, res *dst, const in
     dt->gpu_dirty = 1;
 }
 COM(IDirect3DDevice9, StretchRect, 6) { @autoreleasepool { DEV; blit_copy(d, R(a[1]), a[2] ? P(a[2]) : 0, R(a[3]), a[4] ? P(a[4]) : 0); return 0; } }
+/* (this, src surface, src RECT or 0 = all, dst surface, dst POINT or 0 = 0,0): the rectangle, clipped to both surfaces,
+   in whole blocks for compressed formats */
 COM(IDirect3DDevice9, UpdateSurface, 5) {
     @autoreleasepool { DEV; res *s = R(a[1]), *t = R(a[3]);
+    if (!s || !t || !s->fi || !t->fi || !s->parent || !t->parent) return D3DERR_INVALIDCALL;
+    int32_t r[4] = {0, 0, (int32_t)s->w, (int32_t)s->h}; if (a[2]) memcpy(r, P(a[2]), 16);
+    int32_t dx = 0, dy = 0; if (a[4]) { int32_t *pt = P(a[4]); dx = pt[0]; dy = pt[1]; }
+    if (r[0] < 0) r[0] = 0; if (r[1] < 0) r[1] = 0; if (r[2] > (int32_t)s->w) r[2] = s->w; if (r[3] > (int32_t)s->h) r[3] = s->h;
+    if (dx < 0 || dy < 0) return D3DERR_INVALIDCALL;
+    int32_t w = r[2] - r[0], h = r[3] - r[1];
+    if (w > (int32_t)t->w - dx) w = (int32_t)t->w - dx; if (h > (int32_t)t->h - dy) h = (int32_t)t->h - dy;
+    if (w <= 0 || h <= 0) return D3D_OK;
     uint32_t sp, dp; uint8_t *sm = lock_sub(d, s->parent, s->level, s->face, &sp, 0), *dm = lock_sub(d, t->parent, t->level, t->face, &dp, 0);
-    uint32_t rows = s->fi->block == 4 ? (s->h + 3) / 4 : s->h;
-    for (uint32_t y = 0; y < rows; y++) memcpy(dm + y * dp, sm + y * sp, sp < dp ? sp : dp);
+    if (!sm || !dm) return D3DERR_INVALIDCALL;
+    uint32_t blk = s->fi->block ? s->fi->block : 1, unit = s->fi->bpp;
+    uint32_t rows = (uint32_t)(h + blk - 1) / blk, bytes = (uint32_t)(w + blk - 1) / blk * unit;
+    for (uint32_t y = 0; y < rows; y++)
+        memcpy(dm + (dy / blk + y) * dp + (dx / blk) * unit, sm + (r[1] / blk + y) * sp + (r[0] / blk) * unit, bytes);
     upload_sub(d, t->parent, t->level, t->face); return 0; }
 }
 COM(IDirect3DDevice9, UpdateTexture, 3) {
@@ -625,8 +700,10 @@ COM(IDirect3DDevice9, UpdateTexture, 3) {
 }
 COM(IDirect3DDevice9, GetRenderTargetData, 3) {
     @autoreleasepool { DEV; res *s = R(a[1]), *t = R(a[2]);
+    if (!s || !t || !s->parent || !t->parent) return D3DERR_INVALIDCALL;
     uint32_t sp, dp; s->parent->gpu_dirty = 1; uint8_t *sm = lock_sub(d, s->parent, s->level, s->face, &sp, 0), *dm = lock_sub(d, t->parent, t->level, t->face, &dp, 0);
-    for (uint32_t y = 0; y < s->h; y++) memcpy(dm + y * dp, sm + y * sp, sp < dp ? sp : dp);
+    if (!sm || !dm) return D3DERR_INVALIDCALL;
+    for (uint32_t y = 0; y < s->h && y < t->h; y++) memcpy(dm + y * dp, sm + y * sp, sp < dp ? sp : dp);
     return 0; }
 }
 COM(IDirect3DDevice9, GetFrontBufferData, 3) { return D3D_OK; }

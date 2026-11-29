@@ -97,6 +97,9 @@ void     pe2_thread_attach(int attach);
 void     pe2_run(const char *exe);
 extern const char *pe2_root;      /* host directory that is drive C: */
 extern const char *pe2_program_exe;  /* the program's exe name (generated) */
+extern const char *pe2_program_dir;  /* its sub-folder of the game folder, "" for none (generated: RetailExe\1.9) */
+extern const char *pe2_program_args[];   /* arguments for an app opened without any, 0-terminated (generated) */
+const char *pe2_program_path_win(void);  /* C:\data[\<dir>]\<exe> */
 extern const char *pe2_gamedir_win;  /* e.g. C:\BF2 */
 
 /* strings & paths */

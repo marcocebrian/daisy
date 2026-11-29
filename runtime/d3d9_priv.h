@@ -27,6 +27,7 @@ struct res {
     uint32_t *sub_obj;
     uint8_t **shadow; uint32_t *pitch, *slice;
     uint8_t gpu_dirty;
+    uint8_t dead;                      /* released by the program, waiting to be freed (d3d9_device.m free_pending) */
     res *parent; uint32_t level, face;
     uint32_t size, fvf; backing *bk; uint32_t locked_off;
     uint32_t *elems; uint32_t nelem; uint32_t decl_id;
