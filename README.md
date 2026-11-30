@@ -1,5 +1,60 @@
 # DAISY
 
+### Enhanced and complete to be able to play old EA games. C&C 3 Tiberium Wars and Kane's Wrath work perfectly
+
+<img src="docs/images/kanes-wrath.jpg" alt="Command & Conquer 3: Kane's Wrath running on a MacBook Pro through DAISY" width="800">
+
+*Kane's Wrath at 3456x2234, every setting at its highest, on Apple silicon.*
+
+This is a fork of [nullmoth/daisy](https://github.com/nullmoth/daisy). It adds what EA's SAGE-engine games (Command &
+Conquer 3: Tiberium Wars and Kane's Wrath) needed to convert, run and play well, and every fix is general: other 32-bit
+Direct3D 9 games get them too. The details, with the measured cause of each problem, are in
+[docs/32bit-game-fixes.md](docs/32bit-game-fixes.md).
+
+## Improvements over the original DAISY
+
+**Converting**
+- Launcher games convert: the real program behind a small launcher `.exe` is found and converted (`.SkuDef` files of
+  EA games, a launcher naming its `game.dat`, SafeDisc `.icd`), with the launcher's arguments and icon.
+- Programs linked without relocations (C&C 3's `.exe`) are found through the pointers they hold, in rounds.
+- Kane's Wrath no longer hangs the converter at "Rewriting": a switch-table target that cannot be decoded is tried once
+  (it was retried forever). The rewrite takes about 36 seconds.
+- Converting a game again keeps its profiles, saves, replays and settings (they were deleted).
+- The Microsoft C runtimes and D3DX libraries old games expect from Windows come with DAISY.
+- `tools/pack_portable.sh` makes a converted game a portable folder that runs from an external drive or another Mac.
+
+**Graphics (Direct3D 9 on Metal)**
+- No more freezes when many textures change at once: uploads between draws no longer break the render pass (the game
+  dropped to 4 fps for seconds, with the sound breaking up).
+- No more hitches when new effects appear (a building exploding): every pipeline the game makes is recorded and made
+  ahead on background threads at the next start.
+- Less work per draw: only state that changed is sent, shader constants only as far as the shader reads them.
+- 16x anisotropic filtering on mipmapped textures (ground seen at an angle stays sharp; `PE2_ANISO=0` turns it off).
+- Correct rendering of C&C 3's effects: relative constant reads with the shader's own values (no white flashes),
+  point sprites, scaled `StretchRect` (Tiberium glow, heat haze), the real display mode.
+- The 64-bit Direct3D 9 layer builds from the same sources again.
+
+**Running**
+- Fullscreen games behave as on Windows when you switch away: the window minimises, DirectInput loses its devices,
+  the game gets its activation messages in Windows' order, and coming back is fast.
+- LAN games are announced on the network, not on loopback, and macOS asks for local network access.
+- Winsock reports errors and options as Windows does (a non-blocking connect gave the wrong code and TCP failed;
+  send and receive timeouts were ignored).
+- A game's idle wait loop (`Sleep(0)` millions of times a second) no longer keeps a whole core busy.
+- Low memory (below 4 GB, where 32-bit code lives) is used safely with Metal, and freed surfaces return to it.
+- Release builds are quiet: no logs unless a trace is asked for.
+
+**Measuring**
+- `PE2_PROF=1`: a sampling CPU profiler built into the runtime. Apple's own tools cannot read code running under
+  Rosetta; this one names the game's functions by their original addresses and shows what the main thread waits on.
+- `PE2_TRACE=1` adds a line every 5 seconds with frame rate, draws, uploads, render passes, GPU waits and pipeline
+  costs; `PE2_INPUTLOG=1` shows every key on its way to the game.
+
+Measured on Kane's Wrath, a 14-minute skirmish with buildings destroyed: 29.7 frames per second on average, of the
+game's own limit of 30, with no stall.
+
+---
+
 Download: [DAISY.zip from the latest release](https://github.com/nullmoth/daisy/releases/latest). Unzip it and move DAISY to Applications.
 
 DAISY rewrites Windows programs and old 32-bit Mac apps into native 64-bit Mac apps. Drop a game folder, a zip, an
