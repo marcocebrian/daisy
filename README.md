@@ -38,6 +38,10 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
 - Fullscreen games behave as on Windows when you switch away: the window minimises, DirectInput loses its devices,
   the game gets its activation messages in Windows' order, and coming back is fast.
 - LAN games are announced on the network, not on loopback, and macOS asks for local network access.
+- Each Mac has its own identity on a LAN: the computer name and disk serial a game sees are made from the Mac's
+  hardware identifier (`MAC-1A2B3C`, never the real name), where every copy used to be "MAC". A portable copy comes
+  with `Set up for this Mac.command` for the player's name, their own CD key and the graphics. See
+  [docs/LAN.md](docs/LAN.md) for playing over a LAN.
 - Winsock reports errors and options as Windows does (a non-blocking connect gave the wrong code and TCP failed;
   send and receive timeouts were ignored).
 - A game's idle wait loop (`Sleep(0)` millions of times a second) no longer keeps a whole core busy.

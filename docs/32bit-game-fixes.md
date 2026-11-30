@@ -67,6 +67,19 @@ since the rewritten code between them and their target can be far longer than th
 
 ## Runtime (32-bit)
 
+**Each Mac its own machine** (`runtime/machine_id.h`, used by `GetComputerName`, `gethostname`, the local-name
+lookup and `GetVolumeInformation`, 32- and 64-bit). Every converted program saw the computer name "MAC" and volume
+serial 0x12345678, on every Mac. C&C 3 takes the computer name as the player's LAN name until it is changed, so all
+players looked alike. Both now come from a hash of the Mac's hardware UUID (`gethostuuid`): `MAC-` and six hex
+digits, the same on every run on one Mac, different between Macs, and nothing of the Mac's own name.
+
+**The CD key a game reads from the registry is the player's own.** C&C 3 reads its key from
+`HKLM\...\Electronic Arts\Electronic Arts\Command and Conquer 3[ Kanes Wrath]\ergc` (default value), as the Windows
+installer wrote it. A converted copy has none unless `registry.txt` holds it. DAISY does not make one up: the key
+belongs to a player's copy. `tools/portable/cnc3-setup.command`, copied next to a portable C&C 3 as
+`Set up for this Mac.command`, asks for it with the player's name (profile and LAN name, in the game's own `_XX`
+encoding of UTF-16) and the graphics for that Mac. `docs/LAN.md` is the guide for players.
+
 **Sockets as Winsock reports them** (`runtime/win_misc.c`, matching `w64/net.c`). A non-blocking `connect` that has
 started failed with `WSAEINPROGRESS` (10036) where Windows gives `WSAEWOULDBLOCK` (10035), which programs check for,
 so TCP connections from a 32-bit program failed. The error table now has the full errno mapping (`EACCES`, `ENETDOWN`,
