@@ -55,7 +55,7 @@ game's own limit of 30, with no stall.
 
 ---
 
-Download: [DAISY.zip from the latest release](https://github.com/nullmoth/daisy/releases/latest). Unzip it and move DAISY to Applications.
+Download: [DAISY.dmg from the latest release](https://github.com/marcocebrian/daisy/releases/latest). Open it and drag DAISY to Applications.
 
 DAISY rewrites Windows programs and old 32-bit Mac apps into native 64-bit Mac apps. Drop a game folder, a zip, an
 installer or a disk image on the window. The result installs in Applications with its own icon, and its files go to
