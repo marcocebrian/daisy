@@ -258,7 +258,11 @@ static void convert_row(const fmtinfo *fi, const uint8_t *src, uint8_t *dst, uin
    cell after a Reset) locks a small rectangle each time; uploading the whole level for each made thousands of uploads of
    megabytes, and coming back to the game took minutes */
 static uint64_t g_up_n, g_up_bytes;   /* uploads since the last frame-rate line */
+static void upload_sub_rect_(device *d, res *t, uint32_t l, uint32_t face, const int32_t *rc);
 static void upload_sub_rect(device *d, res *t, uint32_t l, uint32_t face, const int32_t *rc) {
+    double t0 = CACurrentMediaTime(); upload_sub_rect_(d, t, l, face, rc); d->t_up += CACurrentMediaTime() - t0;
+}
+static void upload_sub_rect_(device *d, res *t, uint32_t l, uint32_t face, const int32_t *rc) {
     uint32_t i = face * t->levels + l, pitch, rows; level_pitch(t, l, &pitch, &rows);
     uint32_t w, h, dd; level_dims(t, l, &w, &h, &dd);
     if (!t->shadow[i] || t->fi->depth || !t->tex) return;
@@ -400,6 +404,7 @@ COM(IDirect3D9, CreateDevice, 7) {
         d->libs = [NSMutableDictionary new]; d->pipes = [NSMutableDictionary new]; d->dss = [NSMutableDictionary new];
         d->samplers = [NSMutableDictionary new]; d->fvfdecls = [NSMutableDictionary new];
         for (int i = 0; i < 3; i++) d->ring[i] = [d->dev newBufferWithLength:32u << 20 options:MTLResourceStorageModeShared];
+        d3d_warm_pipelines(d);
         cmd_begin(d);
         make_backbuffer(d);
         state_defaults(d);
@@ -544,7 +549,7 @@ static uint32_t present(device *d) {
         g_frames++;
         double now = CACurrentMediaTime();
         if (!g_t0) g_t0 = now;
-        if (now - g_t0 >= 5.0) { { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000); d->n_pass = d->n_break = d->n_preup = d->n_wait = 0; d->t_wait = d->t_sem = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        if (now - g_t0 >= 5.0) { { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000); d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();

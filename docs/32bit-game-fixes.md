@@ -1,4 +1,4 @@
-# Fixes from bringing up a 32-bit Direct3D 9 game (Command & Conquer 3: Tiberium Wars)
+# Fixes from bringing up 32-bit Direct3D 9 games (Command & Conquer 3: Tiberium Wars and Kane's Wrath)
 
 C&C 3 (EA's SAGE engine, 2007) did not start after conversion. Getting it from "closes immediately" to playable
 skirmishes exposed gaps that are not specific to this game: launchers, programs linked without relocations, system
@@ -234,10 +234,38 @@ read once.
 are sampled with 16x anisotropy (`PE2_ANISO=<n>`, 0 = only what the game asks for): ground seen at an angle stays sharp.
 Textures without mipmaps (interface, text) and point-filtered ones keep the game's settings.
 
+**Pipelines made ahead** (`d3d9_draw.m` `d3d_warm_pipelines`, `pipeline_make`). A scene that brings in new effects (a
+building blowing up: fire, smoke, debris) made dozens of pipelines in one frame, each compiling two shaders from learned
+Metal source: up to 400 ms at once. Every pipeline made is now recorded in `learn/d3d9/pipelines.bin` by what Metal
+needs to make it (function names, vertex layout, attachment formats, blending; `pdesc`), and when the game creates its
+device the recorded ones are made on background threads (`dispatch_apply`). A draw finds a made pipeline by that
+description, so the game's object ids, which change between runs, do not matter. The first session of a game records;
+later ones start warm. `PE2_NO_WARM=1` turns it off. The pipeline key also leaves out what the pipeline is not made
+from (blend factors with blending off, strides and step rates of streams the layout does not read), which made a new
+pipeline for the same one.
+
+**Messages about missing functions once** (`k32_core.c`). A failed `GetProcAddress` was written to stderr every time,
+traced or not, and `LoadLibrary` with tracing: C&C 3 asks for `d3d9.dll` and its `DebugSetMute` a dozen times a second
+for its whole run (12% of the CPU samples at the menu were these writes). Each name is now reported its first 3 times.
+
 ## Diagnostics
 
-The frame-rate line (every 5 s) also gives render passes per frame, uploads that ended a pass, uploads moved ahead,
-CPU waits for the GPU (buffer locks of buffers in use, with time) and time spent waiting for a frame slot (GPU-bound).
+The frame-rate line (every 5 s, `PE2_TRACE=1`) gives, besides frames, draws and uploads: render passes per frame,
+uploads that ended a pass, uploads moved ahead, CPU waits for the GPU (locks of buffers still in use, with time), time
+spent waiting for a frame slot (GPU-bound), pipelines made (with time, and how many the warm-up had ready), and the CPU
+time spent converting uploads and in draw calls. A slow window where these add up to little is the program's own work.
+
+**`PE2_PROF=1`: a CPU profiler** (`runtime/prof.c`). Apple's samplers (`sample`, Instruments) cannot read a process
+under Rosetta: every frame is `???`. The runtime samples itself instead: a profiling timer interrupts the busy thread
+1000 times a second and counts the interrupted address. Every `PE2_PROF_SECS` (5) seconds stderr gets `prof:` lines (all
+threads), `prof main:` lines (the program's main thread only: what makes a frame late) and `prof yields:` (who calls
+`Sleep(0)`/`SwitchToThread`, by the program's return address). Rewritten code is named by its original address
+(`m_<module>_L008675d4` is 0x8675d4 in the game's own image), so a hot spot can be looked up in a disassembly of the
+original program. Attaching `lldb` to the game also works, but stops it (sound loops, the picture freezes) for as long
+as the debugger holds it.
+
+**`PE2_INPUTLOG=1`** logs every key the window layer receives (Mac key code, the virtual key and scancode it becomes),
+`TranslateMessage` calls, and DirectInput acquisition and reads: where a key gets lost.
 
 - `PE2_TRACE_BURST=n` logs the next `n` calls into the runtime and window messages after each Direct3D `Reset`: what a
   game does on its way back from the background, without a full trace.
@@ -247,6 +275,25 @@ CPU waits for the GPU (buffer locks of buffers in use, with time) and time spent
 - `PE2_SKIP_SHADER=vs_<hash>,ps_<hash>`: drop the draws that use those shaders (names as in the draw log), to find the
   effect behind an artifact by bisection.
 - `W64_MSGLOG=1`: log every message dispatched to a window (mouse motion aside).
+
+## Method (what worked, for the next game)
+
+- **Measure before changing.** Every fix above came from a counter or a log line that named the cost; guesses (a
+  shader prewarm, earlier) measured useless and were reverted. The frame-rate line is the first place to look: a slow
+  window with few draws, no pass breaks and no GPU waits is not a graphics problem.
+- **Under Rosetta everything is translated**: the game, the runtime, and Metal's own Intel code. Work per draw costs
+  several times what it would natively, so sending only what changed pays even when the GPU is idle.
+- **Apple GPUs are tile-based**: ending a render pass stores the whole target and the next pass loads it again. Anything
+  that ends a pass between draws (an upload, a copy, a query) costs a full-screen store and load at 3456x2234; count
+  passes per frame.
+- **A hitch that comes with new things on screen** (an explosion, a new unit) is a first use: a pipeline, a shader, a
+  texture format. Make it ahead, record it for the next run, and normalise keys so one thing is not made twice.
+- **Converting is fast now** (a few minutes for C&C 3); a converter that sits at "Rewriting" with no output is looping,
+  not slow: Python's `faulthandler.dump_traceback_later` on a copy of the run shows where.
+- **Test loop**: build into a copy of the app, install it only once the game is closed (replacing the binary of a
+  running program can kill it), keep the previous build for going back, and watch the trace with a filter for slow
+  windows and errors while someone plays. A test of another app's focus (switching to a terminal to report) changes
+  what the game does: fullscreen games pause and minimise in the background.
 
 ## Not solved yet
 
@@ -261,6 +308,14 @@ CPU waits for the GPU (buffer locks of buffers in use, with time) and time spent
 - LAN: the lobby, hosting and broadcasting work on one Mac; a game between two computers is not yet tried.
 - Each Direct3D object keeps a 48-byte record in low memory after it is freed (so a stale handle never reaches freed
   memory): a program that makes hundreds of objects a second grows by about 0.1 MB a second (C&C 3's LAN lobby).
-- Not yet tried: Kane's Wrath, a fresh conversion through DAISY.app with all of the above.
+- **The game's own CPU work at some moments** (a building destroyed, many units dying): Direct3D accounts for under
+  200 ms of such a 5 s window, so the rest is the program (rewritten Intel code under Rosetta) or the runtime
+  services it calls. `PE2_PROF` measures it. Seen so far: 70% of all samples are `sched_yield` from `Sleep(0)` /
+  `SwitchToThread` loops in game threads (as on Windows, where such a loop also takes a core) and 2.3% are
+  `pe2_fix_target` (indirect branches to addresses the rewriter did not map ahead).
+- **Losing focus during start-up.** Kane's Wrath once stayed on its first screen (one draw a frame) after the window
+  went to the background before the device was reset; coming back to it did not resume loading. Restarting with the
+  game in front worked.
+- **Enter (chat) and Tab (statistics) reported doing nothing in a match**; not yet reproduced with `PE2_INPUTLOG`.
 - Translated shaders cached in a game's `learn/d3d9` are not regenerated when the translator changes; delete them after
   changing `d3d9_shader.c`.

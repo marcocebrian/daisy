@@ -31,8 +31,9 @@ static void start(int argc, char **argv) {
 #include <dispatch/dispatch.h>
 void w64_main_loop(void);
 static int g_argc; static char **g_argv; static dispatch_semaphore_t g_ready;
+void pe2_prof_main(void);
 static void *program(void *x) {
-    (void)x; pe2_init(g_argc, g_argv); dispatch_semaphore_signal(g_ready);
+    (void)x; pe2_prof_main(); pe2_init(g_argc, g_argv); dispatch_semaphore_signal(g_ready);
     start(g_argc, g_argv); fflush(0); exit(0);
 }
 int main(int argc, char **argv) {
