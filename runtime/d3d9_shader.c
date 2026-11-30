@@ -170,6 +170,12 @@ static void scan(prog *p) {
         for (int s = 0; s < in->nsrc; s++) {
             int st = regtype(in->src[s].tok), sn = in->src[s].tok & 0x7ff;
             if (st == R_CONST && sn > p->max_const) p->max_const = sn;
+            /* m4x4/m4x3/m3x4/m3x3/m3x2 read their matrix from 4, 3 or 2 consecutive registers starting at the one named:
+               the constants a draw sends must reach the last of them (shaders get only up to the highest they read) */
+            if (st == R_CONST && s == 1 && in->op >= 20 && in->op <= 24) {
+                int last = sn + (in->op == 20 || in->op == 22 ? 3 : in->op == 24 ? 1 : 2);
+                if (last > p->max_const) p->max_const = last;
+            }
             if (st == R_CONST && in->src[s].has_rel) p->uses_rel_c = 1;
             if (st == R_TEMP) p->temps_used |= 1u << (sn & 31);
             if (st == R_LOOP) p->uses_aL = 1;

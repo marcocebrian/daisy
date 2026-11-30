@@ -245,6 +245,15 @@ literals in its code), and they are sent again only after the program changed co
 (`d->cgen`). Consecutive draws with the same pipeline key skip the dictionary lookup. Two `getenv` calls per draw are
 read once.
 
+**Constants as far as the shader reads them, exactly** (`constants_in_source` in `d3d9_draw.m`). Sending each shader
+only the registers up to the highest its bytecode names missed registers read without being named: `m4x4 c0` reads
+c0..c3, and the GPU then read stale bytes past what was sent. Right by chance on an M5; units and buildings drew
+transparent on M1 Macs. The count now comes from the generated Metal source of each shader (every read there is `C[n]`,
+or a relative read that takes all of them), which is exact on every Mac; until a shader's source is known its draws get
+all registers. About 60% fewer constants per draw than sending all. `shader_info` also counts the matrix rows.
+Diagnostics: `PE2_CONST_POISON=1` fills every register past the count with NaN, so a shader reading past it shows on
+any Mac; `PE2_NO_STATE_CACHE=1` sends all encoder state on every draw.
+
 **Anisotropic filtering** (`d3d9_draw.m` `sampler`). Like a driver's control panel, mipmapped textures filtered linearly
 are sampled with 16x anisotropy (`PE2_ANISO=<n>`, 0 = only what the game asks for): ground seen at an angle stays sharp.
 Textures without mipmaps (interface, text) and point-filtered ones keep the game's settings.
