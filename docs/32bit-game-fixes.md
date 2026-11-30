@@ -282,6 +282,11 @@ same on Windows, where such a loop also takes a core). After 200 yields in a row
 now sleeps 100 us instead; the wait ends at most 0.1 ms late in a 33 ms frame, and the core is free for Rosetta, the GPU
 driver and the rest of the Mac. `PE2_SPIN_SLEEP=0` keeps plain yields.
 
+**Sharp scaling at exact multiples** (`present` in `d3d9_device.m`). A frame smaller than the screen is scaled up by
+the system, smoothed. At an exact multiple (1920x1080 on a 4K screen, 1:2) the pixels are now doubled as they are, so
+the picture and a game's fixed-size text stay sharp (C&C 3 draws its interface at a fixed pixel size: tiny at 4K, and
+blurred when smoothed at 1080p). Checked about once a second; `PE2_SCALE=sharp|smooth` forces one.
+
 ## Diagnostics
 
 The frame-rate line (every 5 s, `PE2_TRACE=1`) gives, besides frames, draws and uploads: render passes per frame,
