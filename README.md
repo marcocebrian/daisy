@@ -30,6 +30,10 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
   ahead on background threads at the next start.
 - Less work per draw: only state that changed is sent, shader constants only as far as the shader reads them.
 - 16x anisotropic filtering on mipmapped textures (ground seen at an angle stays sharp; `PE2_ANISO=0` turns it off).
+- Every resolution the Mac's display supports is offered to the game. C&C 3 drew no units or buildings at a resolution
+  it did not find in the list (they looked transparent on M1 Macs).
+- Shader constants are sent exactly as far as each shader's generated code reads them: correct on every Apple GPU.
+- A frame at an exact fraction of the screen (2560x1440 on a 5K display) is pixel-doubled, sharp, with bigger text.
 - Correct rendering of C&C 3's effects: relative constant reads with the shader's own values (no white flashes),
   point sprites, scaled `StretchRect` (Tiberium glow, heat haze), the real display mode.
 - The 64-bit Direct3D 9 layer builds from the same sources again.
@@ -37,10 +41,13 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
 **Running**
 - Fullscreen games behave as on Windows when you switch away: the window minimises, DirectInput loses its devices,
   the game gets its activation messages in Windows' order, and coming back is fast.
-- LAN games are announced on the network, not on loopback, and macOS asks for local network access.
+- LAN games are announced on the network, not on loopback, and macOS asks for local network access; the game's LAN
+  socket now also hears the other Macs (macOS does not deliver broadcasts to a socket bound to the Mac's own address,
+  as Windows does). Tested between Macs in the same room.
 - Each Mac has its own identity on a LAN: the computer name and disk serial a game sees are made from the Mac's
   hardware identifier (`MAC-1A2B3C`, never the real name), where every copy used to be "MAC". A portable copy comes
-  with `Set up for this Mac.command` for the player's name, their own CD key and the graphics. See
+  with `Set up for this Mac.command` for the player's name, their own CD key and the graphics (it picks the resolution
+  from the display's real pixel size: its own size, or exactly half on 5K screens and on MacBook Airs). See
   [docs/LAN.md](docs/LAN.md) for playing over a LAN.
 - Winsock reports errors and options as Windows does (a non-blocking connect gave the wrong code and TCP failed;
   send and receive timeouts were ignored).
