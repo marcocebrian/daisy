@@ -549,7 +549,8 @@ static uint32_t present(device *d) {
         g_frames++;
         double now = CACurrentMediaTime();
         if (!g_t0) g_t0 = now;
-        if (now - g_t0 >= 5.0) { { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000); d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        static int stats = -1; if (stats < 0) stats = getenv("PE2_TRACE") || getenv("PE2_STATS");   /* the 5 s line: traced runs only */
+        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000); d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();
@@ -565,7 +566,9 @@ COM(IDirect3DDevice9, Reset, 2) {
     if (dev_state(d) == D3DERR_DEVICELOST) return D3DERR_DEVICELOST;   /* still in the background: Windows refuses too */
     g_lost = 0;
     fprintf(stderr, "d3d: Reset %ux%u fmt %u windowed %u\n", pp[0], pp[1], pp[2], pp[8]);
+#ifndef DAISY_W64
     if (getenv("PE2_TRACE_BURST")) pe2_trace_burst = atoi(getenv("PE2_TRACE_BURST"));
+#endif
     cmd_commit(d, 1);
     memcpy(d->pp, pp, 56);
     cmd_begin(d);
@@ -630,7 +633,7 @@ static void free_pending(device *d) {   /* at each Present */
         if (!unreferenced(t)) { t->dead = 0; continue; }          /* referenced again */
         if (in_use(d, t)) { g_pend[k++] = t; continue; }
         if (t->kind == K_VB || t->kind == K_IB) { if (t->bk) { bk_retire(d, t->bk); t->bk = 0; } continue; }
-        if (t->shadow) { uint32_t n = t->levels * (t->faces ? t->faces : 1); for (uint32_t j = 0; j < n; j++) if (t->shadow[j]) { lo_free(t->shadow[j]); t->shadow[j] = 0; } }
+        if (t->shadow) { uint32_t n = t->levels * (t->faces ? t->faces : 1); for (uint32_t j = 0; j < n; j++) if (t->shadow[j]) { SH_FREE(t->shadow[j]); t->shadow[j] = 0; } }
         if (t->view) { [t->view release]; t->view = nil; }
         if (t->tex) { [t->tex release]; t->tex = nil; }
     }
@@ -1071,6 +1074,7 @@ COM(D3DQuery, GetData, 4) {
 }
 
 /* ---------------- D3DX accelerations (see accel_for in loader.c) ---------------- */
+#ifndef DAISY_W64   /* the 32-bit loader replaces a rewritten D3DX export with this; the 64-bit layer has no such hook */
 /* D3DXLoadSurfaceFromMemory for 32-bit ARGB/XRGB into one of this device's surfaces, without a palette, colour key or
    sRGB conversion: a copy at the same size, a point-filtered scale, or a fill from a single pixel (any filter gives that
    colour). Everything else goes to the game's D3DX. C&C 3 fills its textures from a one-pixel source after each Reset;
@@ -1108,3 +1112,4 @@ NATIVE(d3dx9, D3DXLoadSurfaceFromMemory, 10) {
     uint32_t orig = pe2_accel_orig("D3DXLoadSurfaceFromMemory");
     return orig ? pe2_callback(orig, a, 10) : D3DERR_INVALIDCALL;
 }
+#endif

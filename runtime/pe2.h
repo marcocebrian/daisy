@@ -23,6 +23,7 @@ typedef uint32_t gp;                         /* an argument, or an address the p
 #define PUTOBJ(pp, v) (*(uint32_t *)P(pp) = (uint32_t)(v))
 #define PUTPTR(pp, v) (*(uint32_t *)P(pp) = A32(v))
 #define SH_ALLOC(n) lo_alloc((n), 1)
+#define SH_FREE(p) lo_free(p)
 #define RDPTR(p) (*(const uint32_t *)(p))   /* a pointer field inside a program struct */
 
 typedef struct { uint32_t orig, pad; uint64_t neu; } pe2_entry;
