@@ -67,6 +67,14 @@ since the rewritten code between them and their target can be far longer than th
 
 ## Runtime (32-bit)
 
+**LAN sockets hear broadcasts** (`runtime/udp_bind.h`, used by `bind`, `getsockname` and `closesocket` in the 32-bit
+runtime and the 64-bit layer). C&C 3 binds its LAN socket to the machine's own address (192.168.x.y:8086) and
+broadcasts its games to 255.255.255.255:8086-8093. On Windows such a socket still receives the other players'
+broadcasts; on macOS a socket bound to a unicast address never does, so every Mac announced its game and none saw the
+others (`lsof` showed the only UDP socket bound to the Mac's address). A UDP bind to one of the Mac's own addresses is
+now made to INADDR_ANY on the same port, and `getsockname` still reports the address asked for. `PE2_TRACE_SOCK=1`
+logs the first 60 packets each way (sends used to use up the count before any receive was shown).
+
 **Each Mac its own machine** (`runtime/machine_id.h`, used by `GetComputerName`, `gethostname`, the local-name
 lookup and `GetVolumeInformation`, in the 32-bit runtime and the 64-bit layer). Every converted program saw the
 computer name "MAC" and the volume serial 0x12345678 on every Mac. Games that tell LAN players apart by those (C&C 3

@@ -248,13 +248,14 @@ static void sa_out(struct sockaddr_storage *s, socklen_t n, uint32_t p, uint32_t
     NATIVE_ORD(wsock32, nm, ord_wsock, n) { return sk_##nm(a); }
 #define BOTH(ord, nm, n, ...) BOTH2(ord, ord, nm, n, __VA_ARGS__)
 BOTH(23, socket, 3, { int s = socket(a[0], a[1], a[2]); if (s < 0) { wsa_err(); return 0xffffffff; } int one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, 4); return s; })
-BOTH(3, closesocket, 1, { return close(a[0]) ? (wsa_err(), 0xffffffff) : 0; })
-BOTH(2, bind, 3, { struct sockaddr_storage s; socklen_t l = sa_in(a[1], a[2], &s); return bind(a[0], (struct sockaddr *)&s, l) ? (wsa_err(), 0xffffffff) : 0; })
+#include "udp_bind.h"
+BOTH(3, closesocket, 1, { pe2_udp_closed(a[0]); return close(a[0]) ? (wsa_err(), 0xffffffff) : 0; })
+BOTH(2, bind, 3, { struct sockaddr_storage s; socklen_t l = sa_in(a[1], a[2], &s); pe2_udp_bind_fix(a[0], &s); return bind(a[0], (struct sockaddr *)&s, l) ? (wsa_err(), 0xffffffff) : 0; })
 BOTH(4, connect, 3, { struct sockaddr_storage s; socklen_t l = sa_in(a[1], a[2], &s); return connect(a[0], (struct sockaddr *)&s, l) ? (wsa_err(), 0xffffffff) : 0; })
 BOTH(13, listen, 2, { return listen(a[0], a[1]) ? (wsa_err(), 0xffffffff) : 0; })
 BOTH(1, accept, 3, { struct sockaddr_storage s; socklen_t l = sizeof s; int r = accept(a[0], (struct sockaddr *)&s, &l); if (r < 0) { wsa_err(); return 0xffffffff; } sa_out(&s, l, a[1], a[2]); return r; })
 BOTH(5, getpeername, 3, { struct sockaddr_storage s; socklen_t l = sizeof s; if (getpeername(a[0], (struct sockaddr *)&s, &l)) { wsa_err(); return 0xffffffff; } sa_out(&s, l, a[1], a[2]); return 0; })
-BOTH(6, getsockname, 3, { struct sockaddr_storage s; socklen_t l = sizeof s; if (getsockname(a[0], (struct sockaddr *)&s, &l)) { wsa_err(); return 0xffffffff; } sa_out(&s, l, a[1], a[2]); return 0; })
+BOTH(6, getsockname, 3, { struct sockaddr_storage s; socklen_t l = sizeof s; if (getsockname(a[0], (struct sockaddr *)&s, &l)) { wsa_err(); return 0xffffffff; } pe2_udp_name_fix(a[0], &s); sa_out(&s, l, a[1], a[2]); return 0; })
 BOTH(16, recv, 4, { ssize_t r = recv(a[0], P(a[1]), a[2], a[3]); if (r < 0) { wsa_err(); return 0xffffffff; } return r; })
 BOTH(19, send, 4, { ssize_t r = send(a[0], P(a[1]), a[2], a[3]); if (r < 0) { wsa_err(); return 0xffffffff; } return r; })
 BOTH(17, recvfrom, 6, { struct sockaddr_storage s; socklen_t l = sizeof s; ssize_t r = recvfrom(a[0], P(a[1]), a[2], a[3], (struct sockaddr *)&s, &l);
@@ -272,7 +273,7 @@ BOTH(17, recvfrom, 6, { struct sockaddr_storage s; socklen_t l = sizeof s; ssize
     } sa_out(&s, l, a[4], a[5]); return r; })
 static void dump_pkt(const char *what, uint32_t fd, const uint8_t *b, int n) {
     if (!getenv("PE2_TRACE_SOCK") || n <= 0) return;
-    static int cnt; if (cnt++ > 60) return;
+    static int cnt[2]; if (cnt[what[0] == 'r']++ > 60) return;   /* sends and receives each get their own 60 */
     char hex[200], asc[70]; int k = n < 64 ? n : 64, o = 0;
     for (int i = 0; i < k && o < 190; i++) o += snprintf(hex + o, sizeof hex - o, "%02x", b[i]);
     for (int i = 0; i < k; i++) asc[i] = b[i] >= 32 && b[i] < 127 ? b[i] : '.'; asc[k] = 0;
