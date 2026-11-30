@@ -38,6 +38,8 @@ cat > "$OUT/README.txt" <<EOF
 $TITLE, converted for the Mac by DAISY.
 Open $TITLE.app. Keep it in this folder: the game's files, saves and settings are the folders beside it.
 The first time on another Mac: right-click $TITLE.app > Open (it is not signed with an Apple identity).
+Run from an external drive, macOS asks once whether $TITLE may access files on a removable volume: click Allow
+(the game waits for that answer; without it nothing appears).
 EOF
 if [ "$ZIP" = --zip ]; then
     echo "compressing"; (cd "$DEST" && ditto -c -k --keepParent "$TITLE" "$TITLE.zip"); echo "DONE $DEST/$TITLE.zip"
