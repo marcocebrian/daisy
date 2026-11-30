@@ -679,11 +679,12 @@ static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, 
             [e setFragmentBytes:&dv length:sizeof dv atIndex:3];
             memcpy(ec->drv, &dv, sizeof dv); ec->drv_n = sizeof dv;
         }
-        /* constants: a shader without relative reads gets the registers up to the highest it reads (its own def values
-           are literals in its code); one with them gets all. Sent again only after the program changed constants
-           (d->cgen) or a shader needs more of them. */
+        /* constants: all registers, sent again only after the program changed them (d->cgen), so a run of draws with
+           the same constants sends them once per encoder */
         if (vs) {
-            uint32_t n = vs->info.uses_rel_c || vs->info.max_const < 0 || vs->info.max_const >= 255 ? 256 : (uint32_t)vs->info.max_const + 1;
+            const uint32_t n = 256;   /* all of them: sending only up to the highest a shader names missed registers some
+                                         shaders read without naming them (m4x4's next three, and others on lower shader
+                                         settings); past what was sent the GPU reads stale bytes (transparent units on M1) */
             if (ec->vkind != 1 || ec->cgen_v != d->cgen || ec->vn < n) {
                 [e setVertexBytes:s->vsf length:16 * n atIndex:0];
                 [e setVertexBytes:s->vsi length:sizeof s->vsi atIndex:1];
@@ -705,7 +706,7 @@ static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, 
             if (!ps && (ec->fkind != 2 || !same)) { [e setFragmentBytes:C length:sizeof C atIndex:0]; ec->fkind = 2; }
         }
         if (ps) {
-            uint32_t n = ps->info.uses_rel_c || ps->info.max_const < 0 || ps->info.max_const >= 223 ? 224 : (uint32_t)ps->info.max_const + 1;
+            const uint32_t n = 224;   /* all of them, as for the vertex shader */
             if (ec->fkind != 1 || ec->cgen_f != d->cgen || ec->fn < n) {
                 [e setFragmentBytes:s->psf length:16 * n atIndex:0];
                 [e setFragmentBytes:s->psi length:sizeof s->psi atIndex:1];

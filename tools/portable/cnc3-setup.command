@@ -46,11 +46,12 @@ if [ -n "$k" ]; then
 fi
 
 # ---- graphics
-c=$(osascript -e "choose from list {\"MacBook Air M1 (2560x1600, High)\", \"M1 Max on a 4K screen (3840x2160, highest)\", \"This Mac's own screen (detected)\"} with title \"$APPNAME setup\" with prompt \"Graphics for this Mac:\" default items {\"This Mac's own screen (detected)\"}" 2>/dev/null)
+c=$(osascript -e "choose from list {\"MacBook Air M1 (2560x1600, High)\", \"M1 Max on a 4K screen (3840x2160, highest)\", \"4K screen, bigger text (1920x1080 sharp, highest)\", \"This Mac's own screen (detected)\"} with title \"$APPNAME setup\" with prompt \"Graphics for this Mac:\" default items {\"This Mac's own screen (detected)\"}" 2>/dev/null)
 opt="$PROFILES/$name/Options.ini"
 case "$c" in
   MacBook*) grep -v '^;' "Graphics settings/MacBook Air M1.ini" > "$opt";;
   M1\ Max*) grep -v '^;' "Graphics settings/M1 Max 4K.ini" > "$opt";;
+  4K*) grep -v '^;' "Graphics settings/4K bigger text.ini" > "$opt";;
   This*)
     res=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/Resolution:/ {print $2, $4; exit}')
     chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)

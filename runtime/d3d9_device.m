@@ -6,6 +6,7 @@
  * draw or clear for the bound targets and closes when targets change, an upload needs a blit, or the frame ends.
  */
 #include "d3d9_priv.h"
+#include <math.h>
 #import <AppKit/AppKit.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -523,6 +524,24 @@ static uint32_t present(device *d) {
           if (trig && !access(trig, F_OK)) { unlink(trig); pe2_drawlog_until = g_total_frames + (getenv("PE2_DRAWLOG_FRAMES") ? atoi(getenv("PE2_DRAWLOG_FRAMES")) : 60); fprintf(stderr, "d3d: drawlog frames %llu..%llu\n", g_total_frames, pe2_drawlog_until); }
           if (g_total_frames < pe2_drawlog_until) { fprintf(stderr, "d3d: frame %llu\n", g_total_frames); if (getenv("PE2_SHOT_DIR") && g_total_frames % 3 == 0) dump_frame(d, g_total_frames); } }
         if (getenv("PE2_SHOT_DIR")) { int every = getenv("PE2_SHOT_EVERY") ? atoi(getenv("PE2_SHOT_EVERY")) : 300; if (every > 0 && g_total_frames % every == 0) dump_frame(d, g_total_frames); }
+        /* A frame smaller than the screen is scaled up by the system. At an exact multiple (1920x1080 on a 4K
+           display, 1:2) the pixels are doubled as they are, so the picture and the game's fixed-size text stay sharp; at
+           any other ratio it is smoothed. Checked about once a second (the window may move to another display).
+           PE2_SCALE=smooth or sharp forces one. */
+        if (g_total_frames % 60 == 1) {
+            CAMetalLayer *ly = d->layer; uint32_t fw = d->bb->parent->w, fh = d->bb->parent->h;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                static int force = -1; if (force < 0) { const char *e = getenv("PE2_SCALE"); force = !e ? 0 : !strcmp(e, "sharp") ? 1 : !strcmp(e, "smooth") ? 2 : 0; }
+                double px = ly.bounds.size.width * ly.contentsScale, py = ly.bounds.size.height * ly.contentsScale;
+                double r = fw && fh ? fmin(px / fw, py / fh) : 1;
+                int sharp = force ? force == 1 : (r >= 1.99 && fabs(r - round(r)) < 0.01);
+                NSString *want = sharp ? kCAFilterNearest : kCAFilterLinear;
+                if (![ly.magnificationFilter isEqualToString:want]) {
+                    [CATransaction begin]; [CATransaction setDisableActions:YES]; ly.magnificationFilter = want; [CATransaction commit];
+                    if (getenv("PE2_TRACE")) fprintf(stderr, "d3d: %ux%u on %.0fx%.0f pixels (x%.2f): %s scaling\n", fw, fh, px, py, r, sharp ? "sharp" : "smooth");
+                }
+            });
+        }
         if (pe2_present_surface && pe2_present_surface(d->layer, d->bb->parent->tex, d->cmd, 0)) goto shown;
         id<CAMetalDrawable> dr = [d->layer nextDrawable];
         if (dr) {
