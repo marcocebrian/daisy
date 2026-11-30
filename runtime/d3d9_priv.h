@@ -102,7 +102,7 @@ typedef struct {
     /* texture uploads for textures the open command buffer has not used yet: a command buffer of their own, committed
        just before it, so an upload between two draws does not end the render pass (see upload_sub_rect) */
     id<MTLCommandBuffer> upcmd; id<MTLBlitCommandEncoder> upblit;
-    uint64_t n_pass, n_break, n_preup, n_wait, n_pipe, n_warm_hit; double t_wait, t_sem, t_pipe, t_up, t_draw;
+    uint64_t n_pass, n_break, n_preup, n_wait, n_pipe, n_warm_hit, n_slowframe; double t_wait, t_sem, t_pipe, t_up, t_draw, t_maxframe;
     uint32_t cgen;                            /* bumped whenever shader constants may change */
     enc_cache ec;        /* render passes, passes ended by an upload, uploads moved ahead (stats) */
 } device;

@@ -46,17 +46,28 @@ if [ -n "$k" ]; then
 fi
 
 # ---- graphics
-c=$(osascript -e "choose from list {\"MacBook Air M1 (2560x1600, High)\", \"M1 Max on a 4K screen (3840x2160, highest)\", \"4K screen, bigger text (1920x1080 sharp, highest)\", \"This Mac's own screen (detected)\"} with title \"$APPNAME setup\" with prompt \"Graphics for this Mac:\" default items {\"This Mac's own screen (detected)\"}" 2>/dev/null)
+# The display's real pixel size, as macOS draws it now (its "looks like" size x the Retina scale), not the panel's
+# native size: an Air's panel is 2560x1600 but by default it draws 2880x1800. A game resolution equal to it, or exactly
+# half of it (each pixel doubled, sharp, twice the text size, a quarter of the GPU work), looks best.
+px=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var s=$.NSScreen.mainScreen; var f=s.frame; var b=s.backingScaleFactor; Math.round(f.size.width*b)+" "+Math.round(f.size.height*b)' 2>/dev/null)
+pw=${px%% *}; ph=${px##* }; [ -n "$pw" ] && [ "$pw" -gt 0 ] 2>/dev/null || { pw=2560; ph=1600; }
+hw=$((pw / 2)); hh=$((ph / 2))
+chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
+case "$chip" in *Max*|*Ultra*|*Pro*) big=1;; *) big=0;; esac
+# what "Best for this Mac" picks: a Pro/Max/Ultra draws the display's own size up to 4K (3840 wide) and half above it
+# (5K, 6K); an M1/M2/M3 without Pro draws its own size up to 1920 wide and half above it
+if [ $big = 1 ]; then [ $pw -le 3840 ] && auto="$pw $ph" || auto="$hw $hh"; else [ $pw -le 1920 ] && auto="$pw $ph" || auto="$hw $hh"; fi
+c=$(osascript -e "choose from list {\"Best for this Mac (${auto/ /x})\", \"This screen, full sharpness (${pw}x${ph})\", \"This screen, faster and bigger text (${hw}x${hh})\", \"MacBook Air M1 (2560x1600)\", \"4K screen (3840x2160)\", \"4K screen, bigger text (1920x1080)\"} with title \"$APPNAME setup\" with prompt \"Graphics for this Mac (every option at its highest; the resolution sets the speed):\" default items {\"Best for this Mac (${auto/ /x})\"}" 2>/dev/null)
 opt="$PROFILES/$name/Options.ini"
+res=""
 case "$c" in
-  MacBook*) grep -v '^;' "Graphics settings/MacBook Air M1.ini" > "$opt";;
-  M1\ Max*) grep -v '^;' "Graphics settings/M1 Max 4K.ini" > "$opt";;
-  4K*) grep -v '^;' "Graphics settings/4K bigger text.ini" > "$opt";;
-  This*)
-    res=$(system_profiler SPDisplaysDataType 2>/dev/null | awk '/Resolution:/ {print $2, $4; exit}')
-    chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
-    case "$chip" in *Max*|*Ultra*|*Pro*|*M[3-9]*) pre="M1 Max 4K";; *) pre="MacBook Air M1";; esac
-    grep -v '^;' "Graphics settings/$pre.ini" | sed "s/^Resolution = .*/Resolution = ${res:-2560 1600}/" > "$opt";;
+  Best*) res="$auto";;
+  This\ screen,\ full*) res="$pw $ph";;
+  This\ screen,\ faster*) res="$hw $hh";;
+  MacBook*) res="2560 1600";;
+  4K\ screen,\ bigger*) res="1920 1080";;
+  4K*) res="3840 2160";;
   *) ;;
 esac
+[ -n "$res" ] && grep -v '^;' "Graphics settings/M1 Max 4K.ini" | sed "s/^Resolution = .*/Resolution = $res/" > "$opt"
 say_ "Done. Player: $name$([ -n "$k" ] && echo ", CD key set")$([ -n "$c" ] && [ "$c" != false ] && echo ", graphics: $(grep '^Resolution' "$opt" | cut -d= -f2)"). Open $APPNAME.app."
