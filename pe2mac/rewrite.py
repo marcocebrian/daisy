@@ -142,10 +142,13 @@ class PE:
     def is_exec(self, rva):
         return any(va <= rva < va + max(vs, rs) and ch & 0x20000000 for _, va, vs, rs, _, ch in self.sections)
 
-    def code_bytes(self, rva):
+    def code_bytes(self, rva, n=None):
+        """The code bytes from rva to the end of its section (at most n of them), and where that section ends. A
+        decoder reading one instruction asks for 16: slicing to the section's end copied megabytes per instruction."""
         for _, va, vs, rs, rp, ch in self.sections:
             if va <= rva < va + rs and ch & 0x20000000:
-                return self.b[rp + (rva - va):rp + rs], va + rs
+                a = rp + (rva - va)
+                return self.b[a:rp + rs if n is None else min(a + n, rp + rs)], va + rs
         return None, None
 
     def _relocs(self):
@@ -209,7 +212,7 @@ class Rewriter:
                     break
                 # A start inside an already-decoded instruction is allowed: x86 streams can overlap (and the earlier
                 # decode may itself be data read after a call that never returns). Each start gets its own code.
-                code, end = pe.code_bytes(rva)
+                code, end = pe.code_bytes(rva, 16)
                 if code is None:
                     if speculative:
                         self.why = 'out-of-code'; return None
@@ -431,7 +434,7 @@ class Rewriter:
         relocation target (speculatively), never a change to the program's data: these words are not patched, so a
         value that only looks like an address stays as it was, and a branch through a real one is mapped by the
         loader's address map (pe2_fix_target). New code holds new pointers, so rounds repeat until nothing is new."""
-        pe, kept, tried, dropped, rnd = self.pe, 0, set(), [], 0
+        pe, kept, tried, dropped, rnd, sure_tried = self.pe, 0, set(), [], 0, set()
         def attempt(cands):
             nonlocal kept
             acc, rej = 0, []
@@ -450,8 +453,10 @@ class Rewriter:
                     self.commit(self.decode_from(c)); self.entries.add(c)
             return acc, rej
         while True:
-            # switch-table targets are code without guessing: decoded the trusted way first
-            sure = sorted(c for c in getattr(self, '_sure', ()) if c not in self.insns and pe.is_exec(c))
+            # switch-table targets are code without guessing: decoded the trusted way first, each once (one that
+            # decodes to nothing, e.g. past the section's file bytes, stays undecoded: retrying it looped forever)
+            sure = sorted(c for c in getattr(self, '_sure', ()) if c not in self.insns and c not in sure_tried and pe.is_exec(c))
+            sure_tried.update(sure)
             for c in sure:
                 self.commit(self.decode_from(c)); self.entries.add(c)
             for c in getattr(self, '_sure', ()): self.entries.add(c)
@@ -463,7 +468,7 @@ class Rewriter:
             # new guesses, each tried once, until the code they add holds no new ones
             new_t = sorted(c for c in self.pointer_targets() - tried
                            if pe.is_exec(c) and not pe.is_string_literal(c) and c not in self.data_targets)
-            if not new_t and any(c not in self.insns and pe.is_exec(c) for c in self._sure):
+            if not new_t and any(c not in self.insns and c not in sure_tried and pe.is_exec(c) for c in self._sure):
                 continue                                   # switch targets found by the last scan come first
             if new_t:
                 tried.update(new_t); acc, rej = attempt(new_t); dropped += rej; rnd += 1

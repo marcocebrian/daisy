@@ -51,7 +51,10 @@ an address is left as it was. Starts inside an instruction another guess decoded
 
 **Switch tables.** `jmp [reg*4 + table]` tables in the code section are bounded by the compare before them
 (`cmp reg, N; ja default`, or in unoptimised code `cmp [ebp-x], N; ja; mov reg, [ebp-x]`); their `N + 1` entries are
-decoded as certain code rather than guessed.
+decoded as certain code rather than guessed. Each one is tried once: one that decodes to nothing (for example, it lies
+past the section's bytes in the file) used to be retried forever. Kane's Wrath's `cnc3ep1.dat` has two of them, and
+the conversion hung at "Rewriting" with no output. It now takes about 36 s. A decode also reads only the 16 bytes of
+one instruction instead of copying from there to the end of the section.
 
 **Instructions.** `ud0`/`ud1` (a library failed to assemble) are traps like `ud2`. `enter`'s size is an unsigned 16-bit
 value (was printed negative). The CET `notrack` prefix on `call`/`jmp` is a plain branch. `jcxz` (jump if cx is 0) is
