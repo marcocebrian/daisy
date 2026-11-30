@@ -347,9 +347,11 @@ static __thread uint32_t *t_hostent;
 #include <ifaddrs.h>
 #include <net/if.h>
 /* the name gethostname reports, and whether `name` means this machine (Windows always resolves its own name) */
-/* a program sees the same fixed name GetComputerName gives, never the Mac's own: games log it and send it to servers */
-static void local_name(char *o, size_t cap) { snprintf(o, cap, "MAC"); }
-static int is_local(const char *name) { char h[256]; gethostname(h, sizeof h); char *d = strchr(h, '.'); if (d) *d = 0; return !strcasecmp(name, "MAC") || !strcasecmp(name, h) || !strcasecmp(name, "localhost"); }
+/* a program sees the name GetComputerName gives, never the Mac's own: games log it and send it to servers. It is this
+   Mac's anonymous name (machine_id.h), so players on a LAN are not all called "MAC" */
+#include "machine_id.h"
+static void local_name(char *o, size_t cap) { pe2_machine_name(o, cap); }
+static int is_local(const char *name) { char h[256]; gethostname(h, sizeof h); char *d = strchr(h, '.'); if (d) *d = 0; char m[16]; pe2_machine_name(m, sizeof m); return !strcasecmp(name, m) || !strcasecmp(name, "MAC") || !strcasecmp(name, h) || !strcasecmp(name, "localhost"); }
 static int local_addrs(uint32_t *out, int cap) {
     struct ifaddrs *ifs, *i; int n = 0;
     if (getifaddrs(&ifs)) return 0;

@@ -363,7 +363,12 @@ NATIVE(kernel32, GetVersionExA, 1) {
     if (sz >= 156) { uint16_t *x = (uint16_t *)((char *)v + 148); x[0] = 2; x[1] = 0; x[2] = 0x100; }
     return 1;
 }
-NATIVE(kernel32, GetComputerNameA, 2) { strcpy(P(a[0]), "MAC"); *(uint32_t *)P(a[1]) = 3; return 1; }
+#include "machine_id.h"
+NATIVE(kernel32, GetComputerNameA, 2) {   /* this Mac's own anonymous name (machine_id.h); the buffer holds 16 at least */
+    char n[16]; pe2_machine_name(n, sizeof n); uint32_t *len = P(a[1]), k = (uint32_t)strlen(n);
+    if (*len <= k) { *len = k + 1; set_last_error(111); return 0; }
+    strcpy(P(a[0]), n); *len = k; return 1;
+}
 
 /* ---------------- environment / command line ---------------- */
 static const char *g_env[64] = {"ALLUSERSPROFILE=C:\\Documents and Settings\\All Users", "COMPUTERNAME=MAC",

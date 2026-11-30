@@ -67,6 +67,13 @@ since the rewritten code between them and their target can be far longer than th
 
 ## Runtime (32-bit)
 
+**Each Mac its own machine** (`runtime/machine_id.h`, used by `GetComputerName`, `gethostname`, the local-name
+lookup and `GetVolumeInformation`, in the 32-bit runtime and the 64-bit layer). Every converted program saw the
+computer name "MAC" and the volume serial 0x12345678 on every Mac. Games that tell LAN players apart by those (C&C 3
+takes the computer name as the player's LAN name until it is changed) saw all players alike. Both now come from a hash
+of the Mac's hardware UUID (`gethostuuid`): `MAC-` and six hex digits, the same on every run on one Mac, different
+between Macs, and nothing of the Mac's own name.
+
 **Sockets as Winsock reports them** (`runtime/win_misc.c`, matching `w64/net.c`). A non-blocking `connect` that has
 started failed with `WSAEINPROGRESS` (10036) where Windows gives `WSAEWOULDBLOCK` (10035), which programs check for,
 so TCP connections from a 32-bit program failed. The error table now has the full errno mapping (`EACCES`, `ENETDOWN`,
