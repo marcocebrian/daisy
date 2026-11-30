@@ -244,9 +244,19 @@ later ones start warm. `PE2_NO_WARM=1` turns it off. The pipeline key also leave
 from (blend factors with blending off, strides and step rates of streams the layout does not read), which made a new
 pipeline for the same one.
 
+Measured on Kane's Wrath at 3456x2234, UltraHigh: a 14-minute skirmish with buildings destroyed averaged 29.7 fps
+of the game's 30, with no 5 s window below 26 while the game was in front. The session before the warm-up had a window
+with 70 new pipelines taking 393 ms; with it, a window that needed 27 found all of them made.
+
 **Messages about missing functions once** (`k32_core.c`). A failed `GetProcAddress` was written to stderr every time,
 traced or not, and `LoadLibrary` with tracing: C&C 3 asks for `d3d9.dll` and its `DebugSetMute` a dozen times a second
 for its whole run (12% of the CPU samples at the menu were these writes). Each name is now reported its first 3 times.
+
+**Idle waits do not hold a core** (`k32_core.c` `yield_now`). C&C 3's frame limiter waits for the next 30 Hz tick
+with `Sleep(0)` in a loop: 2-3 million calls a second, 70-95% of the main thread's CPU while the game itself is idle (the
+same on Windows, where such a loop also takes a core). After 200 yields in a row, each within 20 us of the last, a thread
+now sleeps 100 us instead; the wait ends at most 0.1 ms late in a 33 ms frame, and the core is free for Rosetta, the GPU
+driver and the rest of the Mac. `PE2_SPIN_SLEEP=0` keeps plain yields.
 
 ## Diagnostics
 
@@ -308,14 +318,16 @@ as the debugger holds it.
 - LAN: the lobby, hosting and broadcasting work on one Mac; a game between two computers is not yet tried.
 - Each Direct3D object keeps a 48-byte record in low memory after it is freed (so a stale handle never reaches freed
   memory): a program that makes hundreds of objects a second grows by about 0.1 MB a second (C&C 3's LAN lobby).
-- **The game's own CPU work at some moments** (a building destroyed, many units dying): Direct3D accounts for under
-  200 ms of such a 5 s window, so the rest is the program (rewritten Intel code under Rosetta) or the runtime
-  services it calls. `PE2_PROF` measures it. Seen so far: 70% of all samples are `sched_yield` from `Sleep(0)` /
-  `SwitchToThread` loops in game threads (as on Windows, where such a loop also takes a core) and 2.3% are
-  `pe2_fix_target` (indirect branches to addresses the rewriter did not map ahead).
+- `pe2_fix_target` (indirect branches to addresses the rewriter did not map ahead) is the largest runtime cost left
+  in the profile, about 2% of the samples.
+- A slow 5 s window that contains a switch to another app is not a stall: the game stops drawing in the background. The
+  profiler shows it too (the main thread near 0% of a core).
 - **Losing focus during start-up.** Kane's Wrath once stayed on its first screen (one draw a frame) after the window
   went to the background before the device was reset; coming back to it did not resume loading. Restarting with the
   game in front worked.
-- **Enter (chat) and Tab (statistics) reported doing nothing in a match**; not yet reproduced with `PE2_INPUTLOG`.
+- **Enter (chat) and Tab reported doing nothing in a skirmish.** `PE2_INPUTLOG` shows both reaching the game every
+  way it can read them: `WM_KEYDOWN`/`WM_KEYUP` with VK_RETURN/VK_TAB, `WM_CHAR` 13/9 from `TranslateMessage`, and
+  DirectInput DIK_RETURN/DIK_TAB down and up. So input is delivered; whether a skirmish against the AI has chat or a
+  Tab action at all is not confirmed.
 - Translated shaders cached in a game's `learn/d3d9` are not regenerated when the translator changes; delete them after
   changing `d3d9_shader.c`.

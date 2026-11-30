@@ -303,9 +303,22 @@ NATIVE(kernel32, GetCurrentThreadId, 0) { return *teb32(TEB_TID); }
 NATIVE(kernel32, GetCurrentProcess, 0) { return 0xffffffff; }
 NATIVE(kernel32, GetCurrentProcessId, 0) { return (uint32_t)getpid(); }
 extern int pe2_prof_on; void pe2_prof_spin(uint32_t ret);   /* prof.c: who yields (a[-1] is the caller's return address) */
-NATIVE(kernel32, Sleep, 1) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); sched_yield(); } else usleep(a[0] * 1000); return 0; }
-NATIVE(kernel32, SleepEx, 2) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); sched_yield(); } else usleep(a[0] * 1000); return 0; }
-NATIVE(kernel32, SwitchToThread, 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); sched_yield(); return 1; }
+/* Sleep(0) and SwitchToThread give up the rest of the time slice. A thread that does nothing else between them is
+   waiting (C&C 3's frame limiter: millions of Sleep(0) a second until the next 30 Hz tick, a whole core busy, as on
+   Windows). After 200 yields in a row, each a few microseconds after the last, the thread sleeps 100 us instead: the
+   wait ends at most 0.1 ms late and the core is free. PE2_SPIN_SLEEP=0 keeps every one a plain yield. */
+#include <mach/mach_time.h>
+static void yield_now(void) {
+    static int on = -1; static double tick; if (on < 0) { const char *e = getenv("PE2_SPIN_SLEEP"); on = !e || *e != '0'; mach_timebase_info_data_t tb; mach_timebase_info(&tb); tick = (double)tb.numer / tb.denom; }
+    static __thread uint64_t last; static __thread uint32_t run;
+    uint64_t now = mach_absolute_time();
+    run = (now - last) * tick < 20000.0 ? run + 1 : 0;   /* within 20 us of the previous one */
+    if (on && run > 200) usleep(100); else sched_yield();
+    last = mach_absolute_time();
+}
+NATIVE(kernel32, Sleep, 1) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); } else usleep(a[0] * 1000); return 0; }
+NATIVE(kernel32, SleepEx, 2) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); } else usleep(a[0] * 1000); return 0; }
+NATIVE(kernel32, SwitchToThread, 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); return 1; }
 NATIVE(kernel32, DuplicateHandle, 7) {
     uint32_t src = a[1];
     if (src == 0xfffffffe) { wobj *o = calloc(1, sizeof *o); o->teb = pe2_teb; o->exitcode = 259; src = h_new(H_THREAD, o); }
