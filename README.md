@@ -1,6 +1,6 @@
 # DAISY
 
-### Enhanced and complete to be able to play old EA games. C&C 3 Tiberium Wars and Kane's Wrath work perfectly
+### Enhanced and complete to be able to play old EA games. C&C 3 Tiberium Wars and Kane's Wrath work perfectly in ARM Mac
 
 <img src="docs/images/kanes-wrath.jpg" alt="Command & Conquer 3: Kane's Wrath running on a MacBook Pro through DAISY" width="800">
 
