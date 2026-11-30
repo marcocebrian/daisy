@@ -282,6 +282,13 @@ same on Windows, where such a loop also takes a core). After 200 yields in a row
 now sleeps 100 us instead; the wait ends at most 0.1 ms late in a 33 ms frame, and the core is free for Rosetta, the GPU
 driver and the rest of the Mac. `PE2_SPIN_SLEEP=0` keeps plain yields.
 
+**Every resolution a game may choose is offered** (`modes_init` in `d3d9_api.m`). C&C 3 checks the resolution in its
+settings against the display modes Direct3D lists, and for one it does not find it falls back to a degraded rendering
+path: no shadow-map pass, and no units, buildings or trees drawn. Only the sizes up to 1920x1080 and the display's
+current two were listed, so 2560x1600 on a MacBook Air (whose display runs at 2880x1800 pixels), 3840x2160 on a MacBook
+Pro or 2560x1440 anywhere hit it. The list now holds every mode of the main display (its own list, in pixels and
+points), the common sizes up to 1920x1080 and the common large ones up to the display's pixel size. `PE2_TRACE` prints it.
+
 **Sharp scaling at exact multiples** (`present` in `d3d9_device.m`). A frame smaller than the screen is scaled up by
 the system, smoothed. At an exact multiple (1920x1080 on a 4K screen, 1:2) the pixels are now doubled as they are, so
 the picture and a game's fixed-size text stay sharp (C&C 3 draws its interface at a fixed pixel size: tiny at 4K, and

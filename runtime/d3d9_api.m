@@ -40,22 +40,38 @@ COM(IDirect3D9, GetAdapterIdentifier, 4) {
 }
 static const uint32_t MODES[][2] = {{640,480},{800,600},{1024,768},{1152,864},{1280,720},{1280,768},{1280,800},{1280,960},
                                     {1280,1024},{1360,768},{1440,900},{1600,900},{1600,1200},{1680,1050},{1920,1080}};
-/* the list above, then the Mac display's own sizes (its pixels and its points: a Retina screen's native resolution
-   and the size the system draws at), in ascending order without repeats */
-static uint32_t g_modes[24][2]; static uint32_t g_nmodes;
+/* Modes offered to the program: the list above, every resolution the Mac's main display has (its own mode list, in
+   pixels and in points), its current size, and common large resolutions up to its pixel size. C&C 3 checks the
+   resolution in its settings against this list and, for one it does not find, falls back to a degraded rendering path
+   in which units and buildings are not drawn: with only the sizes up to 1920x1080 and the display's current one listed,
+   2560x1600 on a MacBook Air (whose display runs at 2880x1800 pixels) or 3840x2160 on a MacBook Pro showed the map
+   with no units. A larger mode than the display is scaled down, so modes stop at its pixel size. */
+static uint32_t g_modes[128][2]; static uint32_t g_nmodes;
+static const uint32_t BIG[][2] = {{1920,1200},{2048,1152},{2048,1280},{2304,1440},{2560,1080},{2560,1440},{2560,1600},{2880,1800},
+                                   {3008,1692},{3024,1964},{3200,1800},{3200,2000},{3440,1440},{3456,2234},{3840,1600},{3840,2160},
+                                   {3840,2400},{4096,2304},{4480,2520},{5120,2160},{5120,2880},{6016,3384}};
 static void modes_init(void) {
     if (g_nmodes) return;
-    uint32_t extra[2][2] = {{0, 0}, {0, 0}};
     CGDirectDisplayID dpy = CGMainDisplayID(); CGRect b = CGDisplayBounds(dpy);
-    extra[0][0] = (uint32_t)b.size.width; extra[0][1] = (uint32_t)b.size.height;
+    uint32_t pw = (uint32_t)b.size.width, ph = (uint32_t)b.size.height;
+    uint32_t all[1024][2], n = 0;
+    #define ADD(w, h) do { uint32_t w_ = (w), h_ = (h); if (w_ && h_ && n < 1024) { all[n][0] = w_; all[n][1] = h_; n++; } } while (0)
+    for (size_t i = 0; i < sizeof MODES / sizeof *MODES; i++) ADD(MODES[i][0], MODES[i][1]);
     CGDisplayModeRef dm = CGDisplayCopyDisplayMode(dpy);
-    if (dm) { extra[1][0] = (uint32_t)CGDisplayModeGetPixelWidth(dm); extra[1][1] = (uint32_t)CGDisplayModeGetPixelHeight(dm); CGDisplayModeRelease(dm); }
-    uint32_t all[24][2], n = 0;
-    for (size_t i = 0; i < sizeof MODES / sizeof *MODES; i++) { all[n][0] = MODES[i][0]; all[n][1] = MODES[i][1]; n++; }
-    for (int i = 0; i < 2; i++) if (extra[i][0] && extra[i][1]) { all[n][0] = extra[i][0]; all[n][1] = extra[i][1]; n++; }
+    if (dm) { uint32_t w = (uint32_t)CGDisplayModeGetPixelWidth(dm), h = (uint32_t)CGDisplayModeGetPixelHeight(dm); ADD(w, h); if (w > pw) pw = w; if (h > ph) ph = h; CGDisplayModeRelease(dm); }
+    ADD((uint32_t)b.size.width, (uint32_t)b.size.height);
+    NSDictionary *opt = @{(id)kCGDisplayShowDuplicateLowResolutionModes: @YES};
+    CFArrayRef ms = CGDisplayCopyAllDisplayModes(dpy, (__bridge CFDictionaryRef)opt);
+    if (ms) { for (CFIndex i = 0; i < CFArrayGetCount(ms); i++) { CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(ms, i);
+        uint32_t w = (uint32_t)CGDisplayModeGetPixelWidth(m), h = (uint32_t)CGDisplayModeGetPixelHeight(m); ADD(w, h); ADD((uint32_t)CGDisplayModeGetWidth(m), (uint32_t)CGDisplayModeGetHeight(m));
+        if (w > pw) pw = w; if (h > ph) ph = h; } CFRelease(ms); }
+    for (size_t i = 0; i < sizeof BIG / sizeof *BIG; i++) if (BIG[i][0] <= pw && BIG[i][1] <= ph) ADD(BIG[i][0], BIG[i][1]);
+    #undef ADD
     for (uint32_t i = 0; i < n; i++) for (uint32_t j = i + 1; j < n; j++)
         if (all[j][0] < all[i][0] || (all[j][0] == all[i][0] && all[j][1] < all[i][1])) { uint32_t t0 = all[i][0], t1 = all[i][1]; all[i][0] = all[j][0]; all[i][1] = all[j][1]; all[j][0] = t0; all[j][1] = t1; }
-    for (uint32_t i = 0; i < n; i++) if (!g_nmodes || all[i][0] != g_modes[g_nmodes - 1][0] || all[i][1] != g_modes[g_nmodes - 1][1]) { g_modes[g_nmodes][0] = all[i][0]; g_modes[g_nmodes][1] = all[i][1]; g_nmodes++; }
+    for (uint32_t i = 0; i < n && g_nmodes < 128; i++)
+        if (all[i][0] >= 640 && all[i][1] >= 480 && (!g_nmodes || all[i][0] != g_modes[g_nmodes - 1][0] || all[i][1] != g_modes[g_nmodes - 1][1])) { g_modes[g_nmodes][0] = all[i][0]; g_modes[g_nmodes][1] = all[i][1]; g_nmodes++; }
+    if (getenv("PE2_TRACE")) { fprintf(stderr, "d3d: %u display modes offered:", g_nmodes); for (uint32_t i = 0; i < g_nmodes; i++) fprintf(stderr, " %ux%u", g_modes[i][0], g_modes[i][1]); fprintf(stderr, "\n"); }
 }
 COM(IDirect3D9, GetAdapterModeCount, 3) { modes_init(); return a[2] == 22 || a[2] == 23 ? g_nmodes : 0; }
 COM(IDirect3D9, EnumAdapterModes, 5) {
