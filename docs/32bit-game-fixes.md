@@ -38,6 +38,10 @@ the app is opened without any.
 game imports it and has no copy of its own, and copies it beside the game. The system `msvcrt.dll` is served by
 whichever versioned C runtime is built in (`msvcr71`, `msvcr80`, `msvcr90`); with none, `msvcr80` is added.
 
+**Converting again keeps the player's files** (`app/convert.sh`). Converting a game again (as the README suggests after
+playing, so learned shaders are built ahead) replaced its whole folder and kept only `learn`: profiles, saves, replays
+and settings under `Documents and Settings`, and `registry.txt`, were deleted. Both are now carried over.
+
 ## Rewriter (`pe2mac/rewrite.py`)
 
 **Programs linked without relocations.** An `.exe` linked `/FIXED` at 0x400000 has no relocation table, so code
@@ -62,6 +66,14 @@ emitted flag-preserving (no 64-bit form). `jecxz` and `loop`, which only have an
 since the rewritten code between them and their target can be far longer than the original.
 
 ## Runtime (32-bit)
+
+**Sockets as Winsock reports them** (`runtime/win_misc.c`, matching `w64/net.c`). A non-blocking `connect` that has
+started failed with `WSAEINPROGRESS` (10036) where Windows gives `WSAEWOULDBLOCK` (10035), which programs check for,
+so TCP connections from a 32-bit program failed. The error table now has the full errno mapping (`EACCES`, `ENETDOWN`,
+`EHOSTDOWN`...). `setsockopt` takes one-byte BOOL values, and gives send and receive timeouts (milliseconds on Windows)
+as a `timeval`: they used to be refused and the refusal ignored, so a receive meant to time out blocked forever. It also
+maps TCP option numbers and accepts and ignores options only Windows has. `getsockopt` returns timeouts in
+milliseconds, linger as Windows' two shorts, and `SO_ERROR` as a Winsock code.
 
 **Missing functions** (`runtime/win_extra32.c`, `runtime/win_misc.c`). 55 functions C&C 3 and its libraries import,
 from `GetModuleHandleExA`, `GlobalReAlloc`, `wsprintfA/W` (Windows' own small printf) and the Winsock event functions to
