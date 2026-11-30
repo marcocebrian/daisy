@@ -261,6 +261,16 @@ exact on every Mac; about 60% fewer constants per draw than sending all. `PE2_CO
 the count with NaN, so a shader reading past it shows on any Mac (it shows nothing: the count is complete).
 `PE2_NO_STATE_CACHE=1` sends all state on every draw (to rule the cache out).
 
+**Every resolution a game may choose is offered** (`modes_init` in `d3d9_api.m`). C&C 3 checks the resolution in its
+settings against the display modes Direct3D lists, and for one it does not find it falls back to a degraded rendering
+path: no shadow-map pass, and no units, buildings or trees drawn (the map alone; on M1 Macs they looked transparent, and
+appeared while firing). Only the sizes up to 1920x1080 and the display's current two were listed, so 2560x1600 on a
+MacBook Air (whose display runs at 2880x1800 pixels), 3840x2160 on a MacBook Pro or 2560x1440 anywhere hit it, while the
+display's own size worked. The list now holds every mode of the main display (its own list, in pixels and points), the
+common sizes up to 1920x1080 and the common large ones (2560x1440 ... 5120x2880) up to the display's pixel size.
+`PE2_TRACE` prints the list. (Shader settings below UltraHigh seemed to cause it at first: those tests ran at
+2560x1600.)
+
 **Sharp scaling at exact multiples** (`present` in `d3d9_device.m`). A frame smaller than the screen is scaled by the
 system; at an exact multiple (1920x1080 on a 4K screen) the pixels are doubled as they are, so C&C 3's fixed-size text
 stays crisp, otherwise smoothed. `PE2_SCALE=sharp|smooth` forces one.
@@ -341,14 +351,6 @@ as the debugger holds it.
   what the game does: fullscreen games pause and minimise in the background.
 
 ## Not solved yet
-
-- **Units and buildings draw transparent (or not at all) when ShaderLOD is below UltraHigh**, on every Mac (an M5 too).
-  At lower shader settings C&C 3 draws them with its shader model 2.0 / 1.1 shaders, and one of those is translated
-  wrongly. It predates the performance work (a build from before it shows the same), and it is not constants, the state
-  cache, alpha test or depth (each ruled out with `PE2_CONST_POISON`, `PE2_NO_STATE_CACHE`, `PE2_NOATEST`,
-  `PE2_NODEPTH`). Until it is found, the portable presets keep every option at UltraHigh (performance comes from
-  resolution instead). Next step: log one frame (`PE2_DRAWLOG_TRIGGER`), skip shaders one at a time
-  (`PE2_SKIP_SHADER`) to find the unit's draw, and compare its bytecode with the generated Metal.
 
 - **No pause menu on return.** On Windows C&C 3 is said to show its pause menu when it comes back from the background;
   here it resumes (Escape opens the menu normally). The window is now minimised in the background and DirectInput loses
