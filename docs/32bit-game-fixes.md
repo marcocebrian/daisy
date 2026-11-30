@@ -67,6 +67,14 @@ since the rewritten code between them and their target can be far longer than th
 
 ## Runtime (32-bit)
 
+**LAN sockets hear broadcasts** (`runtime/udp_bind.h`, used by `bind`, `getsockname` and `closesocket` in the 32-bit
+runtime and the 64-bit layer). C&C 3 binds its LAN socket to the machine's own address (192.168.x.y:8086) and
+broadcasts its games to 255.255.255.255:8086-8093. On Windows such a socket still receives the other players'
+broadcasts; on macOS a socket bound to a unicast address never does, so every Mac announced its game and none saw the
+others (seen with `lsof`: the only UDP socket was bound to the Mac's address). A UDP bind to one of the Mac's own
+addresses is now made to INADDR_ANY on the same port, and `getsockname` still reports the address asked for.
+`PE2_TRACE_SOCK=1` logs sockets and the first 60 packets each way.
+
 **Each Mac its own machine** (`runtime/machine_id.h`, used by `GetComputerName`, `gethostname`, the local-name
 lookup and `GetVolumeInformation`, 32- and 64-bit). Every converted program saw the computer name "MAC" and volume
 serial 0x12345678, on every Mac. C&C 3 takes the computer name as the player's LAN name until it is changed, so all
@@ -245,6 +253,18 @@ M5 the stale bytes there happened to be right, on an M1 Max units and buildings 
 (`d->cgen`). Consecutive draws with the same pipeline key skip the dictionary lookup. Two `getenv` calls per draw are
 read once.
 
+**Constants as far as the shader reads them, exactly** (`constants_in_source` in `d3d9_draw.m`). Counting from the
+registers the bytecode names missed ones read without being named (`m4x4 c0` reads c0..c3): the GPU then read stale
+bytes past what was sent, right by chance on an M5 and transparent units on M1 Macs. The count now comes from the
+generated Metal source of each shader (every read there is `C[n]`, or a relative read that takes them all), which is
+exact on every Mac; about 60% fewer constants per draw than sending all. `PE2_CONST_POISON=1` fills every register past
+the count with NaN, so a shader reading past it shows on any Mac (it shows nothing: the count is complete).
+`PE2_NO_STATE_CACHE=1` sends all state on every draw (to rule the cache out).
+
+**Sharp scaling at exact multiples** (`present` in `d3d9_device.m`). A frame smaller than the screen is scaled by the
+system; at an exact multiple (1920x1080 on a 4K screen) the pixels are doubled as they are, so C&C 3's fixed-size text
+stays crisp, otherwise smoothed. `PE2_SCALE=sharp|smooth` forces one.
+
 **Anisotropic filtering** (`d3d9_draw.m` `sampler`). Like a driver's control panel, mipmapped textures filtered linearly
 are sampled with 16x anisotropy (`PE2_ANISO=<n>`, 0 = only what the game asks for): ground seen at an angle stays sharp.
 Textures without mipmaps (interface, text) and point-filtered ones keep the game's settings.
@@ -321,6 +341,14 @@ as the debugger holds it.
   what the game does: fullscreen games pause and minimise in the background.
 
 ## Not solved yet
+
+- **Units and buildings draw transparent (or not at all) when ShaderLOD is below UltraHigh**, on every Mac (an M5 too).
+  At lower shader settings C&C 3 draws them with its shader model 2.0 / 1.1 shaders, and one of those is translated
+  wrongly. It predates the performance work (a build from before it shows the same), and it is not constants, the state
+  cache, alpha test or depth (each ruled out with `PE2_CONST_POISON`, `PE2_NO_STATE_CACHE`, `PE2_NOATEST`,
+  `PE2_NODEPTH`). Until it is found, the portable presets keep every option at UltraHigh (performance comes from
+  resolution instead). Next step: log one frame (`PE2_DRAWLOG_TRIGGER`), skip shaders one at a time
+  (`PE2_SKIP_SHADER`) to find the unit's draw, and compare its bytecode with the generated Metal.
 
 - **No pause menu on return.** On Windows C&C 3 is said to show its pause menu when it comes back from the background;
   here it resumes (Escape opens the menu normally). The window is now minimised in the background and DirectInput loses

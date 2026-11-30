@@ -541,6 +541,15 @@ static uint32_t no_ib(res *ib) {
 }
 static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, uint32_t base, uint32_t min_index, uint32_t num_verts,
                          uint32_t start, const void *up_vb, uint32_t up_stride, const void *up_ib, uint32_t up_ifmt);
+/* PE2_CONST_POISON (diagnostic): every constant register is sent, those past the count a draw would send filled with
+   NaN, so a shader that reads past its count shows it on any Mac (an M5 happens to read the right stale values there;
+   M1 GPUs do not). =1 poisons past the count from the generated code; =bytecode past the old count from the
+   registers the bytecode names (which missed m4x4's matrix rows): that one must show the M1 problem here. */
+static int poison_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("PE2_CONST_POISON"); m = !e || !*e || *e == '0' ? 0 : !strcmp(e, "bytecode") ? 2 : 1; if (m) fprintf(stderr, "d3d: constant poisoning %s\n", m == 2 ? "past the bytecode count" : "past the generated-code count"); } return m; }
+static void poisoned(float (*o)[4], const float (*src)[4], uint32_t n, uint32_t all) {
+    memcpy(o, src, 16 * all); uint32_t nanv = 0x7fc00000u; float q; memcpy(&q, &nanv, 4);
+    for (uint32_t i = n; i < all; i++) o[i][0] = o[i][1] = o[i][2] = o[i][3] = q;
+}
 uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint32_t base, uint32_t min_index, uint32_t num_verts,
                      uint32_t start, const void *up_vb, uint32_t up_stride, const void *up_ib, uint32_t up_ifmt) {
     double t0 = CACurrentMediaTime();
@@ -636,6 +645,8 @@ static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, 
         if (trd) fprintf(stderr, "d3d: draw prim %u count %u fvf %#x vs %u ps %u pipeline %s rt %ux%u\n", prim, count, s->fvf, k.vs, k.ps, p ? "ok" : "NONE", d->rt[0] ? d->rt[0]->w : 0, d->rt[0] ? d->rt[0]->h : 0);
         if (!p) return D3D_OK;
         id<MTLRenderCommandEncoder> e = d->enc; enc_cache *ec = &d->ec;
+        { static int nocache = -1; if (nocache < 0) nocache = getenv("PE2_NO_STATE_CACHE") != 0;   /* diagnostic: send everything on every draw */
+          if (nocache) { memset(ec, 0, sizeof *ec); [e setFrontFacingWinding:MTLWindingClockwise]; } }
         /* only what differs from the previous draw in this encoder is sent: under Rosetta every Metal call is translated
            code, and C&C 3 makes 300-700 draws a frame */
         if (ec->pipe != (void *)p) { [e setRenderPipelineState:p]; ec->pipe = (void *)p; }
@@ -708,9 +719,11 @@ static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, 
         /* constants: as many as the shader's generated code reads (constants_read in d3d9_device.m), sent again only
            after the program changed them (d->cgen) or a shader needs more than were sent */
         if (vs) {
-            const uint32_t n = vs->c_need ? vs->c_need : 256;   /* what its generated code reads (constants_in_source) */
+            uint32_t n = vs->c_need ? vs->c_need : 256;   /* what its generated code reads (constants_in_source) */
+            if (poison_mode() == 2) n = vs->info.uses_rel_c || vs->info.max_const < 0 || vs->info.max_const >= 255 ? 256 : (uint32_t)vs->info.max_const + 1;
             if (ec->vkind != 1 || ec->cgen_v != d->cgen || ec->vn < n) {
-                [e setVertexBytes:s->vsf length:16 * n atIndex:0];
+                if (poison_mode()) { float pv[256][4]; poisoned(pv, s->vsf, n, 256); [e setVertexBytes:pv length:sizeof pv atIndex:0]; }
+                else [e setVertexBytes:s->vsf length:16 * n atIndex:0];
                 [e setVertexBytes:s->vsi length:sizeof s->vsi atIndex:1];
                 [e setVertexBytes:s->vsb length:sizeof s->vsb atIndex:2];
                 ec->vkind = 1; ec->cgen_v = d->cgen; ec->vn = n;
@@ -730,9 +743,11 @@ static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, 
             if (!ps && (ec->fkind != 2 || !same)) { [e setFragmentBytes:C length:sizeof C atIndex:0]; ec->fkind = 2; }
         }
         if (ps) {
-            const uint32_t n = ps->c_need ? ps->c_need : 224;
+            uint32_t n = ps->c_need ? ps->c_need : 224;
+            if (poison_mode() == 2) n = ps->info.uses_rel_c || ps->info.max_const < 0 || ps->info.max_const >= 223 ? 224 : (uint32_t)ps->info.max_const + 1;
             if (ec->fkind != 1 || ec->cgen_f != d->cgen || ec->fn < n) {
-                [e setFragmentBytes:s->psf length:16 * n atIndex:0];
+                if (poison_mode()) { float pp[224][4]; poisoned(pp, s->psf, n, 224); [e setFragmentBytes:pp length:sizeof pp atIndex:0]; }
+                else [e setFragmentBytes:s->psf length:16 * n atIndex:0];
                 [e setFragmentBytes:s->psi length:sizeof s->psi atIndex:1];
                 [e setFragmentBytes:s->psb length:sizeof s->psb atIndex:2];
                 ec->fkind = 1; ec->cgen_f = d->cgen; ec->fn = n;
