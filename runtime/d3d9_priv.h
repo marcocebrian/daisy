@@ -33,6 +33,7 @@ struct res {
     int32_t lk_rect[4]; uint32_t lk_sub; uint8_t lk_part;   /* the rectangle the open LockRect named, if it named one */
     uint32_t *elems; uint32_t nelem; uint32_t decl_id;
     uint32_t *code; uint32_t ncode; shader_info_t info; uint32_t sh_id;
+    uint32_t c_need;                   /* float constant registers its generated code reads (from 1; all on a relative read) */
     uint32_t qtype; uint64_t qsubmit; uint32_t qissued;
     void *sb;
     uint64_t use_seq;                  /* the command buffer (device submit id) that last used it on the GPU */

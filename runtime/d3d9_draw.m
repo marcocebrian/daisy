@@ -388,12 +388,38 @@ void d3d_warm_pipelines(device *d) {
 }
 /* a pipeline not made yet this session: one the warm-up made, else its shaders (from the learned sources, compiled by
    the system) and its state, recorded for the next run */
+/* The float constants a shader really reads, from its generated Metal source (the learned .metal file, or the app's
+   -src copy): every read there is C[n], or goes through d3d_crel / C[clamp(...)] for a relative index (then all of
+   them). A draw sends only that many (draw_one). Counting the registers the Direct3D bytecode names missed ones read
+   without being named (m4x4 c0 reads c0..c3), and the GPU then read stale bytes past what was sent: right by chance on
+   an M5, transparent units on M1 Macs. The generated code is the ground truth on every Mac. Until a shader's source is
+   known (0), its draws get all of them. */
+#include <ctype.h>
+static uint32_t constants_in_source(const char *name, uint32_t all) {
+    NSString *ns = [NSString stringWithUTF8String:name];
+    NSString *p = [[NSBundle mainBundle] pathForResource:ns ofType:@"metal" inDirectory:SHADERLIB @"-src"];
+    if (!p && learn_dir()) p = [NSString stringWithFormat:@"%s/%@.metal", learn_dir(), ns];
+    NSData *dt = p ? [NSData dataWithContentsOfFile:p] : nil; if (!dt.length) return 0;
+    char *m = malloc(dt.length + 1); memcpy(m, dt.bytes, dt.length); m[dt.length] = 0;
+    uint32_t need = 1;
+    if (strstr(m, "d3d_crel(C") || strstr(m, "C[clamp(")) need = all;
+    else for (const char *q = m; (q = strstr(q, "C[")); q += 2) {
+        if (q > m && (isalnum((unsigned char)q[-1]) || q[-1] == '_')) continue;   /* another name ending in C */
+        char *e; long v = strtol(q + 2, &e, 10);
+        if (e == q + 2 || *e != ']') { need = all; break; }                    /* not a plain number: all, to be safe */
+        if (v >= 0 && (uint32_t)v + 1 > need) need = (uint32_t)v + 1;
+    }
+    free(m);
+    return need > all ? all : need;
+}
 static id<MTLRenderPipelineState> pipeline_make(device *d, pkey *k, NSData *key, const elem *el, int nel, res *vs, res *ps) {
     load_library(d);
     vlink link = {0}; if (ps) link = ps->info.link;
     char vname[48], pname[48]; shader_key tk; vlink tl;
     if (vs) shader_name(vs, &k->vk, ps, vname, &tk, &tl); else ff_name(&k->ff, &link, 0, vname);
     if (ps) shader_name(ps, &k->pk, 0, pname, &tk, &tl); else ff_name(&k->ff, &link, 1, pname);
+    if (vs && !vs->c_need) vs->c_need = constants_in_source(vname, 256);
+    if (ps && !ps->c_need) ps->c_need = constants_in_source(pname, 224);
     pdesc q; pdesc_fill(&q, k, el, nel, vs, vname, pname);
     NSData *qd = [NSData dataWithBytes:&q length:sizeof q];
     pthread_mutex_lock(&g_warm_lock); id<MTLRenderPipelineState> p = [g_warm[qd] retain]; pthread_mutex_unlock(&g_warm_lock);
@@ -679,12 +705,10 @@ static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, 
             [e setFragmentBytes:&dv length:sizeof dv atIndex:3];
             memcpy(ec->drv, &dv, sizeof dv); ec->drv_n = sizeof dv;
         }
-        /* constants: all registers, sent again only after the program changed them (d->cgen), so a run of draws with
-           the same constants sends them once per encoder */
+        /* constants: as many as the shader's generated code reads (constants_read in d3d9_device.m), sent again only
+           after the program changed them (d->cgen) or a shader needs more than were sent */
         if (vs) {
-            const uint32_t n = 256;   /* all of them: sending only up to the highest a shader names missed registers some
-                                         shaders read without naming them (m4x4's next three, and others on lower shader
-                                         settings); past what was sent the GPU reads stale bytes (transparent units on M1) */
+            const uint32_t n = vs->c_need ? vs->c_need : 256;   /* what its generated code reads (constants_in_source) */
             if (ec->vkind != 1 || ec->cgen_v != d->cgen || ec->vn < n) {
                 [e setVertexBytes:s->vsf length:16 * n atIndex:0];
                 [e setVertexBytes:s->vsi length:sizeof s->vsi atIndex:1];
@@ -706,7 +730,7 @@ static uint32_t draw_one(device *d, uint32_t prim, uint32_t count, int indexed, 
             if (!ps && (ec->fkind != 2 || !same)) { [e setFragmentBytes:C length:sizeof C atIndex:0]; ec->fkind = 2; }
         }
         if (ps) {
-            const uint32_t n = 224;   /* all of them, as for the vertex shader */
+            const uint32_t n = ps->c_need ? ps->c_need : 224;
             if (ec->fkind != 1 || ec->cgen_f != d->cgen || ec->fn < n) {
                 [e setFragmentBytes:s->psf length:16 * n atIndex:0];
                 [e setFragmentBytes:s->psi length:sizeof s->psi atIndex:1];
