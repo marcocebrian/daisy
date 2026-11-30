@@ -239,7 +239,9 @@ encoder: pipeline, depth/stencil state, stencil reference, blend colour, cull, f
 scissor, driver constants, textures, samplers and vertex buffers (offsets alone through `setVertexBufferOffset`). The
 front-face winding is set once per encoder. Shader constants were 7.5 KB per draw (all 256 vertex and 224 pixel
 registers): a shader without relative reads now gets the registers up to the highest it reads (its `def` values are
-literals in its code), and they are sent again only after the program changed constants, applied a state block or reset
+literals in its code) — counting the 2-4 consecutive registers a matrix instruction (`m4x4`, `m4x3`, `m3x4`, `m3x3`,
+`m3x2`) reads from the one it names. Counting only the named one left those shaders reading past what was sent: on an
+M5 the stale bytes there happened to be right, on an M1 Max units and buildings drew transparent and broken, and they are sent again only after the program changed constants, applied a state block or reset
 (`d->cgen`). Consecutive draws with the same pipeline key skip the dictionary lookup. Two `getenv` calls per draw are
 read once.
 
