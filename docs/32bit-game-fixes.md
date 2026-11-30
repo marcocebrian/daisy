@@ -212,7 +212,32 @@ an array of the declared inputs (they produced a shader that did not compile, so
 (driver 169.21). Games of the time choose their detail from tables that know nothing newer: an unknown card, or the
 7800 GTX reported before, got their lowest settings on GPUs many times faster.
 
+**Uploads between draws no longer end the render pass** (`d3d9_device.m` `upload_sub_rect`). Each texture upload ended
+the open render pass for a blit, and the next draw started a new pass that loaded the whole colour and depth targets
+again. In some C&C 3 scenes the game updates thousands of small textures between draws (44,000 in 5 s): the game
+froze for seconds at 4.7 fps, and the sound broke up. A texture the open command buffer has not used yet is now filled
+in a command buffer of its own, committed just before the frame's (the GPU runs them in that order); only a texture the
+frame already used is updated in order inside it, as before. Every texture the GPU touches is marked with the command
+buffer that used it (`gpu_use`: draws, render targets, copies, fills, mipmap generation).
+
+**Less work per draw** (`d3d9_draw.m`). Everything runs as translated Intel code under Rosetta, Metal included, and
+C&C 3 makes 300-700 draws a frame, so each draw now sends only what changed since the previous draw in the same
+encoder: pipeline, depth/stencil state, stencil reference, blend colour, cull, fill, depth clip, depth bias, viewport,
+scissor, driver constants, textures, samplers and vertex buffers (offsets alone through `setVertexBufferOffset`). The
+front-face winding is set once per encoder. Shader constants were 7.5 KB per draw (all 256 vertex and 224 pixel
+registers): a shader without relative reads now gets the registers up to the highest it reads (its `def` values are
+literals in its code), and they are sent again only after the program changed constants, applied a state block or reset
+(`d->cgen`). Consecutive draws with the same pipeline key skip the dictionary lookup. Two `getenv` calls per draw are
+read once.
+
+**Anisotropic filtering** (`d3d9_draw.m` `sampler`). Like a driver's control panel, mipmapped textures filtered linearly
+are sampled with 16x anisotropy (`PE2_ANISO=<n>`, 0 = only what the game asks for): ground seen at an angle stays sharp.
+Textures without mipmaps (interface, text) and point-filtered ones keep the game's settings.
+
 ## Diagnostics
+
+The frame-rate line (every 5 s) also gives render passes per frame, uploads that ended a pass, uploads moved ahead,
+CPU waits for the GPU (buffer locks of buffers in use, with time) and time spent waiting for a frame slot (GPU-bound).
 
 - `PE2_TRACE_BURST=n` logs the next `n` calls into the runtime and window messages after each Direct3D `Reset`: what a
   game does on its way back from the background, without a full trace.

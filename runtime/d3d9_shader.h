@@ -22,7 +22,7 @@ typedef struct {
     uint8_t vin_used[16], vin_usage[16], vin_index[16];
     uint32_t samp_used; uint8_t samp_type[16];
     vlink link;              /* ps: the varyings it reads */
-    int max_const;
+    int max_const, uses_rel_c;   /* highest constant register read, and whether any read is relative (c[a0 + n]) */
 } shader_info_t;
 int   shader_info(const uint32_t *tok, size_t ntok, shader_info_t *info, char *err, size_t errcap);
 char *shader_to_msl(const uint32_t *tok, size_t ntok, const shader_key *key, const vlink *pslink, char *err, size_t errcap);
