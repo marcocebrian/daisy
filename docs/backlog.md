@@ -5,6 +5,14 @@ resolution, three resolutions, tooltip key names, setup script without choices).
 
 ## Performance
 
+0. **Runtime overhead first (next).** Late KW skirmish on an M5 Pro, main thread: ~25% in macOS kernel calls
+   (`__psynch_cvbroad` 10%: Windows events/locks waking threads; `mach_msg2_trap` 8%: yields; `kevent_id` 6%: dispatch
+   semaphores) and ~6% in `pe2_fix_target` (indirect branches). Cutting these could give 20-30%. Measure on a saved
+   late game with `PE2_TRACE` (game speed) and `PE2_PROF` (its "% of a core" undercounts under Rosetta; check `top`).
+   Native ARM without Rosetta was assessed: about 85% feasible, 6-12 months (a real x86-to-ARM64 translator: x87,
+   flags, memory ordering without TSO), likely only 1.2-1.5x faster than Rosetta. Revisit if Rosetta after macOS 27
+   (limited to older games) stops running DAISY's apps.
+
 1. **Store compiled GPU pipelines (MTLBinaryArchive).** Today the learned list (`learn/d3d9/pipelines.bin`) is rebuilt on
    background threads at every launch; a match started early waits for pipelines still being built (about 240 ms at
    match start in KW, 280 of 288 pipelines were already prepared). Save the compiled pipelines in a Metal binary archive
