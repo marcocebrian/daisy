@@ -279,8 +279,7 @@ stays crisp, otherwise smoothed. `PE2_SCALE=sharp|smooth` forces one.
 anti-aliasing option now works: `CheckDeviceMultiSampleType` offers NONMASKABLE (quality 0-3), 2x and 4x, and a device
 asking for any of them gets FXAA (FXAA 3.11 quality, DAISY's own Metal shader) on the finished frame; every surface stays
 single-sample. C&C 3 asks for NONMASKABLE: `AntiAliasingLOD` N in Options.ini is quality N-1, 0 is off. A frame smaller
-than the screen at a ratio other than an exact multiple is upscaled with MetalFX to the screen's real pixels (exact
-multiples stay pixel-doubled). Converted apps are now marked high-resolution capable: before, the game's window had a
+than the screen is upscaled with MetalFX to the screen's real pixels (PE2_SCALE=sharp: plain pixel doubling instead). Converted apps are now marked high-resolution capable: before, the game's window had a
 1x backing store, so a 3456x2234 frame on a Retina MacBook Pro was shrunk to 1728x1117 and stretched back by the system.
 `PE2_AA=fxaa|off` and `PE2_SCALE=sharp|smooth|metalfx` override; `PE2_SHOT_FINAL=1` saves the picture as shown.
 Test: `bash tests/post/run.sh` (runs under Metal validation).

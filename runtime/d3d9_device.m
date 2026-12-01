@@ -539,11 +539,10 @@ static uint32_t present(device *d) {
           if (trig && !access(trig, F_OK)) { unlink(trig); pe2_drawlog_until = g_total_frames + (getenv("PE2_DRAWLOG_FRAMES") ? atoi(getenv("PE2_DRAWLOG_FRAMES")) : 60); fprintf(stderr, "d3d: drawlog frames %llu..%llu\n", g_total_frames, pe2_drawlog_until); }
           if (g_total_frames < pe2_drawlog_until) { fprintf(stderr, "d3d: frame %llu\n", g_total_frames); if (getenv("PE2_SHOT_DIR") && g_total_frames % 3 == 0) dump_frame(d, g_total_frames); } }
         if (getenv("PE2_SHOT_DIR")) { int every = getenv("PE2_SHOT_EVERY") ? atoi(getenv("PE2_SHOT_EVERY")) : 300; if (every > 0 && g_total_frames % every == 0) dump_frame(d, g_total_frames); }
-        /* A frame smaller than the screen is scaled up. At an exact multiple (1920x1080 on a 4K display, 1:2) the
-           system doubles the pixels as they are, so the picture and the game's fixed-size text stay sharp. At any
-           other ratio the frame is upscaled to the screen's own pixels with MetalFX (d3d9_post.m), or smoothed by the
-           system where MetalFX is missing. Checked about once a second (the window may move to another display).
-           PE2_SCALE=sharp, smooth or metalfx forces one. */
+        /* A frame smaller than the screen is upscaled to the screen's own pixels with MetalFX (d3d9_post.m), or
+           smoothed by the system where MetalFX is missing. PE2_SCALE=sharp doubles the pixels as they are instead (at
+           an exact multiple the game's fixed-size text stays crisp), smooth leaves it to the system. Checked about
+           once a second (the window may move to another display). */
         if (g_total_frames % 60 == 1) {
             CAMetalLayer *ly = d->layer; uint32_t fw = d->bb->parent->w, fh = d->bb->parent->h;
             int mfx = d3d_post_metalfx_ok(d->post), aa = d->aa;
@@ -554,7 +553,7 @@ static uint32_t present(device *d) {
                 id dl = ly.delegate; double sc = [dl isKindOfClass:[NSView class]] && ((NSView *)dl).window ? ((NSView *)dl).window.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor;
                 double px = ly.bounds.size.width * sc, py = ly.bounds.size.height * sc;
                 double r = fw && fh ? fmin(px / fw, py / fh) : 1;
-                int mode = force ? force : r <= 1.01 ? 0 : (r >= 1.99 && fabs(r - round(r)) < 0.01) ? 1 : 3;   /* 0 none, 1 sharp, 2 smooth, 3 metalfx */
+                int mode = force ? force : r <= 1.01 ? 0 : 3;   /* 0 none, 1 sharp, 2 smooth, 3 metalfx */
                 if (mode == 3 && !mfx) mode = 2;
                 if (mode == 3 && r <= 1.01) mode = 0;
                 CGSize want = mode == 3 ? CGSizeMake(round(fw * r), round(fh * r)) : CGSizeMake(fw, fh);

@@ -54,10 +54,19 @@ pw=${px%% *}; ph=${px##* }; [ -n "$pw" ] && [ "$pw" -gt 0 ] 2>/dev/null || { pw=
 hw=$((pw / 2)); hh=$((ph / 2))
 chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
 case "$chip" in *Max*|*Ultra*|*Pro*) big=1;; *) big=0;; esac
-# what "Best for this Mac" picks: a Pro/Max/Ultra draws the display's own size up to 4K (3840 wide) and half above it
-# (5K, 6K); an M1/M2/M3 without Pro draws its own size up to 1920 wide and half above it
+# what "Best for this Mac" picks, every option at its highest, anti-aliasing on (FXAA) and
+# upscaling to the screen's pixels (MetalFX) when the game draws smaller: a Pro/Max/Ultra draws the
+# display's own size up to 4K (3840 wide) and half above it (5K, 6K); an M1/M2/M3 without Pro draws its own size up to
+# 1920 wide and half above it (an Air: 1440x900, upscaled by MetalFX)
 if [ $big = 1 ]; then [ $pw -le 3840 ] && auto="$pw $ph" || auto="$hw $hh"; else [ $pw -le 1920 ] && auto="$pw $ph" || auto="$hw $hh"; fi
-c=$(osascript -e "choose from list {\"Best for this Mac (${auto/ /x})\", \"This screen, full sharpness (${pw}x${ph})\", \"This screen, faster and bigger text (${hw}x${hh})\", \"MacBook Air M1 (2560x1600)\", \"4K screen (3840x2160)\", \"4K screen, bigger text (1920x1080)\"} with title \"$APPNAME setup\" with prompt \"Graphics for this Mac (every option at its highest; the resolution sets the speed):\" default items {\"Best for this Mac (${auto/ /x})\"}" 2>/dev/null)
+# A fixed size is offered only when it fits this screen: DAISY lists the game only sizes up to the screen's pixels, and
+# C&C 3 draws no units (they look transparent) at a size missing from that list.
+fits() { [ "$1" -le "$pw" ] && [ "$2" -le "$ph" ]; }
+menu="\"Best for this Mac (${auto/ /x})\", \"This screen, full sharpness (${pw}x${ph})\", \"This screen, faster and bigger text (${hw}x${hh})\""
+fits 2560 1600 && menu="$menu, \"MacBook Air M1 (2560x1600)\""
+fits 3840 2160 && menu="$menu, \"4K screen (3840x2160)\""
+menu="$menu, \"4K screen, bigger text (1920x1080)\""
+c=$(osascript -e "choose from list {$menu} with title \"$APPNAME setup\" with prompt \"Graphics for this Mac (every option at its highest; the resolution sets the speed):\" default items {\"Best for this Mac (${auto/ /x})\"}" 2>/dev/null)
 opt="$PROFILES/$name/Options.ini"
 res=""
 case "$c" in

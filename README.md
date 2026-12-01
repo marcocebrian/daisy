@@ -33,7 +33,11 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
 - Every resolution the Mac's display supports is offered to the game. C&C 3 drew no units or buildings at a resolution
   it did not find in the list (they looked transparent on M1 Macs).
 - Shader constants are sent exactly as far as each shader's generated code reads them: correct on every Apple GPU.
-- A frame at an exact fraction of the screen (2560x1440 on a 5K display) is pixel-doubled, sharp, with bigger text.
+- Converted apps draw at the screen's real pixels (they were marked low-resolution, so Retina Macs showed half the detail).
+- Anti-aliasing: a game's own anti-aliasing option turns on FXAA (C&C 3: Options > Display, or `AntiAliasingLOD`).
+- A frame smaller than the screen is upscaled with Apple's MetalFX (`PE2_SCALE=sharp` for plain pixel doubling).
+- C&C 3 Tiberium Wars and Kane's Wrath draw at 60 fps (game speed unchanged): the SAGE FPS patch is applied
+  automatically when they are converted (`games/sage_fps`; `DAISY_SAGE_FPS=off` keeps 30).
 - Correct rendering of C&C 3's effects: relative constant reads with the shader's own values (no white flashes),
   point sprites, scaled `StretchRect` (Tiberium glow, heat haze), the real display mode.
 - The 64-bit Direct3D 9 layer builds from the same sources again.
