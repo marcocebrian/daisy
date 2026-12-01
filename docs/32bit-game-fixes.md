@@ -271,6 +271,12 @@ common sizes up to 1920x1080 and the common large ones (2560x1440 ... 5120x2880)
 `PE2_TRACE` prints the list. (Shader settings below UltraHigh seemed to cause it at first: those tests ran at
 2560x1600.)
 
+**Three resolutions** (`runtime/modes.h`). The game's own resolution menu offers only the screen's real pixel size, half
+and a third of it (each at least 640x480): every size in that menu is one the game draws properly, below full size
+upscaled with MetalFX. A size outside the list gave transparent units (or a black screen far off it). Tested at the
+menu on this Mac: every listed size from 640x480 to 1920x1200, and full and half. `PE2_ALL_MODES=1` gives the long list
+for a program that needs another size. Test: `bash tests/modes/run.sh`.
+
 **Sharp scaling at exact multiples** (`present` in `d3d9_device.m`). A frame smaller than the screen is scaled by the
 system; at an exact multiple (1920x1080 on a 4K screen) the pixels are doubled as they are, so C&C 3's fixed-size text
 stays crisp, otherwise smoothed. `PE2_SCALE=sharp|smooth` forces one.
