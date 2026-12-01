@@ -41,3 +41,6 @@ typedef struct { BYTE Name[8]; union { DWORD PhysicalAddress, VirtualSize; } Mis
 #define IMAGE_SCN_MEM_READ 0x40000000
 #define IMAGE_SCN_MEM_WRITE 0x80000000
 #define IMAGE_FIRST_SECTION(nt) ((IMAGE_SECTION_HEADER *)((BYTE *)&(nt)->OptionalHeader + (nt)->FileHeader.SizeOfOptionalHeader))
+#ifndef SAGE_HOST
+void WINAPI OutputDebugStringA(LPCSTR s);
+#endif
