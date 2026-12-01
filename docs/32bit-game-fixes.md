@@ -275,6 +275,15 @@ common sizes up to 1920x1080 and the common large ones (2560x1440 ... 5120x2880)
 system; at an exact multiple (1920x1080 on a 4K screen) the pixels are doubled as they are, so C&C 3's fixed-size text
 stays crisp, otherwise smoothed. `PE2_SCALE=sharp|smooth` forces one.
 
+**Key names** (`runtime/keynames.m`, shared by the 32-bit runtime and the 64-bit layer). C&C 3's tooltips print a
+button's hotkey ("Repair (R)") from DirectInput's `GetObjectInfo` on the keyboard (by scan code); DAISY refused it, so the
+brackets stayed empty. It now answers with the key's name: letters and punctuation as the Mac's current keyboard layout
+prints them, other keys with Windows' names (Esc, F1, Space, Num 7...). The structure is filled as 8-bit text (A, 292 or
+316 bytes) or 16-bit text (W, 552 or 576 bytes) by the size the program passes: C&C 3's build grid asks for W, and 8-bit
+"F1" read as 16-bit text showed as a Hangul letter. `DIPROP_KEYNAME`, `GetKeyNameText`, `ToAscii`/`ToUnicode` (Ex),
+`VkKeyScan` (A/W/Ex), `MapVirtualKey` (W/Ex) and `GetKeyboardLayoutName` exist in both runtimes on the same code (the 64-bit
+`GetKeyNameTextA` called a `GetKeyNameTextW` that did not exist; `ToAscii` was a stub). Test: `bash tests/keys/run.sh`.
+
 **Anti-aliasing and upscaling at present** (`runtime/d3d9_post.m`, `present` in `d3d9_device.m`). A game's
 anti-aliasing option now works: `CheckDeviceMultiSampleType` offers NONMASKABLE (quality 0-3), 2x and 4x, and a device
 asking for any of them gets FXAA (FXAA 3.11 quality, DAISY's own Metal shader) on the finished frame; every surface stays

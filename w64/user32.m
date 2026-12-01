@@ -16,6 +16,7 @@ typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; uint32_t st
 void *w64_native_fn(const char *, const char *); extern const w64_mod *w64_main; static const uint8_t *w_base(void) { return (const uint8_t *)(w64_main ? w64_main->base : 0); }
 static w64win *g_w[NWIN]; static int g_nw; static msg64 g_q[4096]; static uint32_t g_qr, g_qw; static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER; static int g_quit = -1; static uint8_t g_key[256]; static double g_mx, g_my; static int g_hide, g_raw; static w64win *g_focus;
 static struct { int32_t dx, dy; uint32_t btn, wheel, vk, scan, up, kind; } g_rawq[256]; static uint32_t g_rawn;
+#include "d9/keynames.h"
 #define U(n, r, ...) W64(user32, n, r, __VA_ARGS__)
 #define BOTH(n, r, args, body) W64(user32, n##A, r, args) body W64(user32, n##W, r, args) body
 extern int w64_plugin_mode;   /* plugwin.h */
@@ -203,8 +204,40 @@ U(SetPropW, int, void *w, const uint16_t *n, void *v) { char b[48]; propname(n, 
 U(GetPropW, void *, void *w, const uint16_t *n) { char b[48]; propname(n, b); pthread_mutex_lock(&g_pm); int i = propfind(w, b); void *v = i < 0 ? 0 : g_prop[i].v; pthread_mutex_unlock(&g_pm); return v; }
 U(RemovePropW, void *, void *w, const uint16_t *n) { char b[48]; propname(n, b); pthread_mutex_lock(&g_pm); int i = propfind(w, b); void *v = 0; if (i >= 0) { g_prop[i].w = 0; v = g_prop[i].v; } pthread_mutex_unlock(&g_pm); return v; }
 U(MapVirtualKeyW, uint32_t, uint32_t c, uint32_t t) { for (int i = 0; i < 128; i++) { if (t == 0 && km[i][0] == c) return km[i][1] & 0xff; if ((t == 1 || t == 3) && (km[i][1] & 0xff) == c && !(km[i][1] >> 8)) return km[i][0]; } return t == 2 ? c : 0; }
+U(MapVirtualKeyExW, uint32_t, uint32_t c, uint32_t t, void *l) { return w_user32_MapVirtualKeyW(c, t); }
+U(MapVirtualKeyExA, uint32_t, uint32_t c, uint32_t t, void *l) { return w_user32_MapVirtualKeyW(c, t); }
 U(GetKeyboardLayout, void *, uint32_t t) { return (void *)0x4090409; }
-U(ToUnicode, int, uint32_t k, uint32_t s, void *st, uint16_t *o, int n, uint32_t f) { if (n < 1) return 0; if (k >= 'A' && k <= 'Z') o[0] = k + 32; else if (k >= '0' && k <= '9') o[0] = k; else { o[0] = 0; return 0; } return 1; }
+/* the character a VK types with this key state (US layout 0409, as GetKeyboardLayout reports): Shift, and Caps Lock
+   for letters (keynames.m) */
+static uint16_t vk_typed(uint32_t vk, const uint8_t *ks) {
+    int shift = ks && (ks[0x10] & 0x80), caps = ks && (ks[0x14] & 1);
+    if (vk >= 'A' && vk <= 'Z' && caps) shift = !shift;
+    return pe2_vkchar(vk & 0xff, shift);
+}
+U(ToUnicodeEx, int, uint32_t k, uint32_t s, const uint8_t *st, uint16_t *o, int n, uint32_t f, void *l) {
+    uint16_t c = vk_typed(k, st); if (!c || !o || n < 1) return 0; o[0] = c; if (n > 1) o[1] = 0; return 1; }
+U(ToUnicode, int, uint32_t k, uint32_t s, const uint8_t *st, uint16_t *o, int n, uint32_t f) { return w_user32_ToUnicodeEx(k, s, st, o, n, f, 0); }
+/* VkKeyScan: character -> VK in the low byte, shift state in the high byte; -1 when no key types it */
+U(VkKeyScanW, int16_t, uint16_t c) { return (int16_t)pe2_vkscan(c); }
+U(VkKeyScanA, int16_t, char c) { return (int16_t)pe2_vkscan((uint8_t)c); }
+U(VkKeyScanExW, int16_t, uint16_t c, void *l) { return (int16_t)pe2_vkscan(c); }
+U(VkKeyScanExA, int16_t, char c, void *l) { return (int16_t)pe2_vkscan((uint8_t)c); }
+/* GetKeyNameText: the key of a key message's lParam, named as on the Mac's keyboard (keynames.m) */
+U(GetKeyNameTextW, int, int32_t l, uint16_t *o, int n) {
+    char b[64]; int len = pe2_keyname_lparam((uint32_t)l, b, sizeof b, 1);
+    if (n <= 0 || !o) return 0;
+    if (len >= n) len = n - 1;
+    for (int i = 0; i < len; i++) o[i] = (uint8_t)b[i];
+    o[len] = 0; return len; }
+U(GetKeyNameTextA, int, int32_t l, char *o, int n) {
+    char b[64]; int len = pe2_keyname_lparam((uint32_t)l, b, sizeof b, 1);
+    if (n <= 0 || !o) return 0;
+    if (len >= n) len = n - 1;
+    memcpy(o, b, len); o[len] = 0; return len; }
+U(ToAsciiEx, int, uint32_t k, uint32_t s, const uint8_t *st, uint16_t *o, uint32_t f, void *l) { uint16_t c = vk_typed(k, st); if (!c || !o) return 0; *o = c; return 1; }
+U(ToAscii, int, uint32_t k, uint32_t s, const uint8_t *st, uint16_t *o, uint32_t f) { return w_user32_ToAsciiEx(k, s, st, o, f, 0); }
+U(GetKeyboardLayoutNameW, int, uint16_t *o) { if (!o) return 0; const char *s = "00000409"; for (int i = 0; i < 9; i++) o[i] = (uint8_t)s[i]; return 1; }
+U(GetKeyboardLayoutNameA, int, char *o) { if (!o) return 0; memcpy(o, "00000409", 9); return 1; }
 static void lfont(uint8_t *l) { memset(l, 0, 92); int32_t v[5] = {-12, 0, 0, 0, 400}; memcpy(l, v, 20); l[27] = 0x22; static const char a[] = "Arial"; for (int i = 0; i < 5; i++) l[28 + 2 * i] = a[i]; }
 U(SystemParametersInfoW, int, uint32_t a, uint32_t b, uint8_t *p, uint32_t f) { if (!p) return 0; int32_t w = w64_screen().width, h = w64_screen().height; switch (a) { case 0x30: { int32_t r[4] = {0, 25, w, h}; memcpy(p, r, 16); return 1; } case 0x1f: lfont(p); return 1; case 0x29: { int32_t v[6] = {504, 1, 17, 17, 36, 22}; uint32_t n; memcpy(&n, p, 4); if (n < 500) return 0; memset(p + 4, 0, n - 4); memcpy(p + 4, v + 1, 20); int32_t sm[2] = {22, 22}; memcpy(p + 116, sm, 8); memcpy(p + 216, sm, 8); lfont(p + 24); lfont(p + 124); lfont(p + 224); lfont(p + 316); lfont(p + 408); return 1; } case 0x68: { uint32_t v = 3; memcpy(p, &v, 4); return 1; } case 0x46: case 0x42: return 0; } return 0; }
 static uint32_t regmsg(const char *n) { static char *t[512]; static int k; pthread_mutex_lock(&g_m); int i = 0; for (; i < k; i++) if (!strcmp(t[i], n)) break; if (i == k && k < 512) t[k++] = strdup(n); pthread_mutex_unlock(&g_m); return 0xc100 + i; }
@@ -214,7 +247,7 @@ U(GetCaretBlinkTime, uint32_t, void) { return 530; }
 U(GetKeyboardLayoutList, int, int n, void **o) { if (n > 0) o[0] = (void *)0x04090409; return 1; }
 #define NON(n) U(n, uint64_t, void) { return 0; }
 #define YES1(n) U(n, uint64_t, void) { return 1; }
- NON(SetClipboardViewer) NON(ChangeClipboardChain)                NON(IsHungAppWindow) NON(IsTouchWindow) NON(RegisterTouchWindow) NON(UnregisterTouchWindow) NON(GetTouchInputInfo) NON(CloseTouchInputHandle) NON(RegisterPowerSettingNotification) NON(UnregisterPowerSettingNotification)  NON(GetCursorInfo)   NON(FindWindowA)   NON(ToAscii) 
+ NON(SetClipboardViewer) NON(ChangeClipboardChain)                NON(IsHungAppWindow) NON(IsTouchWindow) NON(RegisterTouchWindow) NON(UnregisterTouchWindow) NON(GetTouchInputInfo) NON(CloseTouchInputHandle) NON(RegisterPowerSettingNotification) NON(UnregisterPowerSettingNotification)  NON(GetCursorInfo)   NON(FindWindowA) 
      YES1(ChangeWindowMessageFilterEx) YES1(CreateCursor)
 void *w64_native_fn(const char *, const char *);
 U(SystemParametersInfoA, int, uint32_t a, uint32_t b, void *p, uint32_t f) { WINAPI64 int (*g)(uint32_t, uint32_t, void *, uint32_t) = (void *)w64_native_fn("USER32.dll", "SystemParametersInfoW"); return g && a != 0x29 && a != 0x73 && a != 0x1f ? g(a, b, p, f) : 0; }

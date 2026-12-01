@@ -1,5 +1,6 @@
 /* gdi32, dinput8, dsound, winmm, ole32/oleaut32, crypt32, psapi, avifil32 and advapi32 token calls for the client. */
 #include "pe2.h"
+#include "keynames.h"
 #include "input.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -68,6 +69,13 @@ static const char *DID_M[] = {"QueryInterface", "AddRef", "Release", "GetCapabil
     "GetForceFeedbackState", "SendForceFeedbackCommand", "EnumCreatedEffectObjects", "Escape", "Poll", "SendDeviceData",
     "EnumEffectsInFile", "WriteEffectToFile", "BuildActionMap", "SetActionMap", "GetImageInfo"};
 typedef struct { uint32_t vtbl, ref, kind, exclusive, acquired; int32_t lx, ly, lz; uint8_t lastbtn[8]; uint32_t seq; uint32_t fg, epoch; } didev;
+/* the key a scan code names (dwHow 1 DIPH_BYOFFSET: the offset is the scan code; 2 DIPH_BYID: instance in bits 8-15) */
+static int di_key(didev *d, uint32_t obj, uint32_t how, uint8_t *dik) {
+    if (d->kind != 1) return 0;
+    uint32_t k = how == 1 ? obj : how == 2 ? (obj >> 8) & 0xffff : 0x100;
+    if (k > 0xff) return 0;
+    *dik = (uint8_t)k; return 1;
+}
 /* Focus, as Windows gives DirectInput: a DISCL_FOREGROUND device is unacquired when its program is deactivated; the
    next read says DIERR_INPUTLOST, and Acquire fails (DIERR_OTHERAPPHASPRIO) until the program is active again. Games
    take the lost input as their cue to pause (C&C 3 opens its pause menu on return). The window layer reports the
@@ -110,7 +118,16 @@ COM(IDirectInputDevice8A, GetCapabilities, 2) {
     c[1] = 5; c[2] = d->kind == 1 ? 0x13 : 0x12; c[3] = d->kind == 2 ? 3 : 0; c[4] = d->kind == 1 ? 128 : 8; return 0;
 }
 COM(IDirectInputDevice8A, EnumObjects, 4) { return 0; }
-COM(IDirectInputDevice8A, GetProperty, 3) { return 0; }
+COM(IDirectInputDevice8A, GetProperty, 3) {
+    /* DIPROP_KEYNAME (MAKEDIPROP(20)): DIPROPSTRING {DIPROPHEADER {size, header size, obj, how}, WCHAR wsz[260]} */
+    uint8_t *h = P(a[2]); uint8_t dik;
+    if (a[1] == 20 && h) {
+        uint32_t obj, how; memcpy(&obj, h + 8, 4); memcpy(&how, h + 12, 4);
+        if (!di_key(P(a[0]), obj, how, &dik)) return 0x80070002;
+        return pe2_di_keyname(h, dik, 1);
+    }
+    return 0;
+}
 COM(IDirectInputDevice8A, SetProperty, 3) { return 0; }
 COM(IDirectInputDevice8A, Acquire, 1) {
     didev *d = P(a[0]); di_lost(d); if (d->acquired) return 1;   /* S_FALSE, no effect: pending motion must survive */
@@ -161,7 +178,15 @@ COM(IDirectInputDevice8A, SetDataFormat, 2) { return 0; }
 COM(IDirectInputDevice8A, SetEventNotification, 2) { return 0; }
 COM(IDirectInputDevice8A, SetCooperativeLevel, 3) { didev *d = P(a[0]); d->exclusive = a[2] & 1; d->fg = (a[2] & 4) != 0; if (getenv("PE2_INPUTLOG")) fprintf(stderr, "pe2: DInput kind %u cooperative %#x\n", d->kind, a[2]); return 0; }
 COM(IDirectInputDevice8A, GetDeviceInfo, 2) { uint32_t *i = P(a[1]); uint32_t sz = i[0]; memset(i + 1, 0, sz - 4); return 0; }
-COM(IDirectInputDevice8A, GetObjectInfo, 4) { return 0x80070057; }
+/* DIDEVICEOBJECTINSTANCE (A or W, by its size) for a keyboard key: its name is what C&C 3 prints in tooltips
+   ("Repair (R)"); without it the brackets stayed empty (keynames.m) */
+COM(IDirectInputDevice8A, GetObjectInfo, 4) {
+    uint8_t dik;
+    if (!a[1] || !di_key(P(a[0]), a[2], a[3], &dik)) return 0x80070057;          /* E_INVALIDARG */
+    uint32_t r = pe2_di_objinfo(P(a[1]), dik, 1);
+    if (getenv("PE2_INPUTLOG")) { char n[64]; pe2_dik_name(dik, n, sizeof n); fprintf(stderr, "pe2: DInput key %#x is \"%s\" (object info size %u) -> %#x\n", dik, n, *(uint32_t *)P(a[1]), r); }
+    return r;
+}
 COM(IDirectInputDevice8A, Poll, 1) { pump_if_main(); return di_lost(P(a[0])) ? 0x8007001E : 1; }   /* DI_NOEFFECT */
 
 /* ---------------- winmm (waveOut has no device; DirectSound is in dsound.c) ---------------- */
