@@ -34,7 +34,7 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
   Every one draws properly; C&C 3 drew no units at a size missing from the list (`PE2_ALL_MODES=1` lists them all).
 - Shader constants are sent exactly as far as each shader's generated code reads them: correct on every Apple GPU.
 - Converted apps draw at the screen's real pixels (they were marked low-resolution, so Retina Macs showed half the detail).
-- Anti-aliasing: a game's own anti-aliasing option turns on FXAA (C&C 3: Options > Display, or `AntiAliasingLOD`).
+- Anti-aliasing (FXAA) is on by default; a game's own option can turn it off (C&C 3: Options > Display). `PE2_AA=off`.
 - A frame smaller than the screen is upscaled with Apple's MetalFX (`PE2_SCALE=sharp` for plain pixel doubling).
 - C&C 3 Tiberium Wars and Kane's Wrath draw at 60 fps (game speed unchanged): the SAGE FPS patch is applied
   automatically when they are converted (`games/sage_fps`; `DAISY_SAGE_FPS=off` keeps 30).

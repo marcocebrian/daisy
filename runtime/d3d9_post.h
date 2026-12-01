@@ -10,3 +10,7 @@ d3d_post *d3d_post_new(id<MTLDevice> dev);
    0 when there is nothing to do (same size, no AA) or it cannot: the caller then copies as before. */
 int d3d_post_encode(d3d_post *p, id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, int aa);
 int d3d_post_metalfx_ok(d3d_post *p);
+/* Anti-aliasing is on by default for every game. It is off only when the game checked for multisampling
+   (CheckDeviceMultiSampleType) and then created its device without it: its own option says off. env is PE2_AA
+   ("off" or "fxaa") and wins. ms_type: D3DPRESENT_PARAMETERS.MultiSampleType. */
+int d3d_aa_choice(const char *env, uint32_t ms_type, int queried);

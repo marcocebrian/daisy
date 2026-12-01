@@ -290,9 +290,9 @@ prints them, other keys with Windows' names (Esc, F1, Space, Num 7...). The stru
 `VkKeyScan` (A/W/Ex), `MapVirtualKey` (W/Ex) and `GetKeyboardLayoutName` exist in both runtimes on the same code (the 64-bit
 `GetKeyNameTextA` called a `GetKeyNameTextW` that did not exist; `ToAscii` was a stub). Test: `bash tests/keys/run.sh`.
 
-**Anti-aliasing and upscaling at present** (`runtime/d3d9_post.m`, `present` in `d3d9_device.m`). A game's
-anti-aliasing option now works: `CheckDeviceMultiSampleType` offers NONMASKABLE (quality 0-3), 2x and 4x, and a device
-asking for any of them gets FXAA (FXAA 3.11 quality, DAISY's own Metal shader) on the finished frame; every surface stays
+**Anti-aliasing and upscaling at present** (`runtime/d3d9_post.m`, `present` in `d3d9_device.m`). Anti-aliasing
+is on by default for every game, and a game's own option works: `CheckDeviceMultiSampleType` offers NONMASKABLE
+(quality 0-3), 2x and 4x; FXAA is off only for a game that checked for them and then chose none. A device gets FXAA (FXAA 3.11 quality, DAISY's own Metal shader) on the finished frame; every surface stays
 single-sample. C&C 3 asks for NONMASKABLE: `AntiAliasingLOD` N in Options.ini is quality N-1, 0 is off. A frame smaller
 than the screen is upscaled with MetalFX to the screen's real pixels (PE2_SCALE=sharp: plain pixel doubling instead). Converted apps are now marked high-resolution capable: before, the game's window had a
 1x backing store, so a 3456x2234 frame on a Retina MacBook Pro was shrunk to 1728x1117 and stretched back by the system.
