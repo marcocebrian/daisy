@@ -3,7 +3,7 @@
 #   - their player name: the profile and the LAN name (a copied folder carries the previous owner's)
 #   - their own CD key, as the Windows installer stored it (HKLM\...\ergc in registry.txt). A LAN game tells players
 #     apart by it; each player needs their own, from their own copy (Steam, EA app, box).
-#   - graphics for this Mac: a MacBook Air M1, an M1 Max on a 4K screen, or this Mac's own screen
+#   - graphics: always the best for this Mac (no choices), every option at its highest, anti-aliasing on
 # Quit the game first. Double-click this file in Finder.
 cd "$(dirname "$0")" || exit 1
 GAME="${GAME:-__GAME__}"                       # "Command and Conquer 3 Tiberium Wars" or "... Kanes Wrath"
@@ -47,8 +47,8 @@ fi
 
 # ---- graphics
 # The display's real pixel size, as macOS draws it now (its "looks like" size x the Retina scale), not the panel's
-# native size: an Air's panel is 2560x1600 but by default it draws 2880x1800. A game resolution equal to it, or exactly
-# half of it (each pixel doubled, sharp, twice the text size, a quarter of the GPU work), looks best.
+# native size: an Air's panel is 2560x1600 but by default it draws 2880x1800. A game resolution equal to it, or
+# half of it (a quarter of the GPU work, upscaled to the screen by MetalFX), looks best.
 px=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var s=$.NSScreen.mainScreen; var f=s.frame; var b=s.backingScaleFactor; Math.round(f.size.width*b)+" "+Math.round(f.size.height*b)' 2>/dev/null)
 pw=${px%% *}; ph=${px##* }; [ -n "$pw" ] && [ "$pw" -gt 0 ] 2>/dev/null || { pw=2560; ph=1600; }
 hw=$((pw / 2)); hh=$((ph / 2))
@@ -59,24 +59,26 @@ case "$chip" in *Max*|*Ultra*|*Pro*) big=1;; *) big=0;; esac
 # display's own size up to 4K (3840 wide) and half above it (5K, 6K); an M1/M2/M3 without Pro draws its own size up to
 # 1920 wide and half above it (an Air: 1440x900, upscaled by MetalFX)
 if [ $big = 1 ]; then [ $pw -le 3840 ] && auto="$pw $ph" || auto="$hw $hh"; else [ $pw -le 1920 ] && auto="$pw $ph" || auto="$hw $hh"; fi
-# A fixed size is offered only when it fits this screen: DAISY lists the game only sizes up to the screen's pixels, and
-# C&C 3 draws no units (they look transparent) at a size missing from that list.
-fits() { [ "$1" -le "$pw" ] && [ "$2" -le "$ph" ]; }
-menu="\"Best for this Mac (${auto/ /x})\", \"This screen, full sharpness (${pw}x${ph})\", \"This screen, faster and bigger text (${hw}x${hh})\""
-fits 2560 1600 && menu="$menu, \"MacBook Air M1 (2560x1600)\""
-fits 3840 2160 && menu="$menu, \"4K screen (3840x2160)\""
-menu="$menu, \"4K screen, bigger text (1920x1080)\""
-c=$(osascript -e "choose from list {$menu} with title \"$APPNAME setup\" with prompt \"Graphics for this Mac (every option at its highest; the resolution sets the speed):\" default items {\"Best for this Mac (${auto/ /x})\"}" 2>/dev/null)
+# No choices: always the best for this Mac. Every option at its highest, anti-aliasing on. The resolution is always one
+# of the sizes DAISY lists to the game (a size missing from that list makes C&C 3 draw no units: they look transparent).
+res="$auto"
 opt="$PROFILES/$name/Options.ini"
-res=""
-case "$c" in
-  Best*) res="$auto";;
-  This\ screen,\ full*) res="$pw $ph";;
-  This\ screen,\ faster*) res="$hw $hh";;
-  MacBook*) res="2560 1600";;
-  4K\ screen,\ bigger*) res="1920 1080";;
-  4K*) res="3840 2160";;
-  *) ;;
-esac
-[ -n "$res" ] && grep -v '^;' "Graphics settings/M1 Max 4K.ini" | sed "s/^Resolution = .*/Resolution = $res/" > "$opt"
-say_ "Done. Player: $name$([ -n "$k" ] && echo ", CD key set")$([ -n "$c" ] && [ "$c" != false ] && echo ", graphics: $(grep '^Resolution' "$opt" | cut -d= -f2)"). Open $APPNAME.app."
+cat > "$opt" <<OPTIONS
+AnimationLOD = UltraHigh
+AntiAliasingLOD = 1
+AudioQualitySetting = High
+Brightness = 50
+DecalLOD = High
+EffectsLOD = UltraHigh
+HasSeenLogoMovies = yes
+IdealStaticGameLOD = UltraHigh
+ModelLOD = High
+Resolution = $res
+ShaderLOD = UltraHigh
+ShadowLOD = UltraHigh
+StaticGameLOD = Custom
+TerrainLOD = UltraHigh
+TextureQualityLOD = High
+WaterLOD = UltraHigh
+OPTIONS
+say_ "Done. Player: $name$([ -n "$k" ] && echo ", CD key set"), graphics: the best for this Mac (${res/ /x}, everything at its highest). Open $APPNAME.app."
