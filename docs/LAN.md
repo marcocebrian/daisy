@@ -13,7 +13,8 @@ cable network, in the same room or house. Each Mac needs its own converted copy 
    - **CD key**: your own key for that game (from Steam, the EA app or the box; 20 letters and digits). A LAN game
      tells players apart by it, as on Windows, so two players with the same key may not see or join each other.
      Use the key that belongs to that player's copy.
-   - **Graphics**: a MacBook Air M1, an M1 Max on a 4K screen, or this Mac's own screen (detected).
+   It then sets the best graphics for that Mac by itself (no question): everything at its highest with anti-aliasing,
+   at the resolution that Mac handles best.
 3. **Open the game** (`KW.app` or `TW.app`). The first time, macOS asks a few questions; answer **Allow** to each:
    - *open an app from an unidentified developer*: right-click the app > Open, then Open (it is not signed by Apple);
    - *access files on a removable volume* (only when the folder is on an external drive): the game waits for this
