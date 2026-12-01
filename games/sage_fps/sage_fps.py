@@ -99,6 +99,16 @@ def compile_hooks(layout, fps, pe):
     return objs
 
 
+def build_hooks(pe, layout, fps):
+    """Compile and link the hook code at the addresses it will have in this exe: (Linked, code RVA, data RVA)."""
+    import coff_link, pe_sections
+    objs = compile_hooks(layout, fps, pe)
+    size = len(coff_link.link(objs, 0x10000000, 0x20000000, {}).code)       # first pass: the code's size
+    crva, drva = pe_sections.plan_vas(pe, size)
+    base = pe_sections.image_base(pe)
+    return coff_link.link(objs, base + crva, base + drva, {}), crva, drva
+
+
 def main(argv):
     if len(argv) >= 3 and argv[1] == 'check':
         try: print(json.dumps(resolve(argv[2]), indent=2))
