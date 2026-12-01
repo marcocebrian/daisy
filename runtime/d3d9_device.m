@@ -569,7 +569,10 @@ static uint32_t present(device *d) {
             });
         }
         if (pe2_present_surface && pe2_present_surface(d->layer, d->bb->parent->tex, d->cmd, 0)) goto shown;
+        static double g_t_drawable;   /* time nextDrawable kept the program waiting (the display or GPU is behind) */
+        double td0 = CACurrentMediaTime();
         id<CAMetalDrawable> dr = [d->layer nextDrawable];
+        g_t_drawable += CACurrentMediaTime() - td0;
         if (dr && d3d_post_encode(d->post, d->cmd, d->bb->parent->tex, dr.texture, d->aa)) {
             if (g_shot_final_due) { dump_tex(d, dr.texture, g_total_frames); g_shot_final_due = 0; }
             [d->cmd presentDrawable:dr];
@@ -601,7 +604,7 @@ static uint32_t present(device *d) {
           if (dt > d->t_maxframe) d->t_maxframe = dt; if (dt > 0.045) d->n_slowframe++; }
         if (!g_t0) g_t0 = now;
         static int stats = -1; if (stats < 0) stats = getenv("PE2_TRACE") || getenv("PE2_STATS");   /* the 5 s line: traced runs only */
-        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();

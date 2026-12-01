@@ -95,7 +95,35 @@ def plan_edits(layout, pe, sym):
     old = (b'\xDB\x86\x64\x01\x00\x00\x8B\xD8\xD8\x0D' + u32(va(L['pacing.network_scale'])) + b'\xD8\x3D' +
            u32(va(L['pacing.milliseconds_per_logic_frame'])) + b'\xE8' + rel(k + 25, va(L['pacing.limiter_conversion_target'])))
     add('retail frame-limiter interval', k, old, pad(b'\x8B\xD8\x56\xE8' + rel(k + 8, hook('get_retail_limiter_interval')), 25))
-    return out
+    return out + daisy_edits(layout, pe, sym)
+
+
+def daisy_edits(layout, pe, sym):
+    """DAISY's own edits (not upstream), with or without the FPS patch: the camera's highest point, scaled for big
+    screens (i686/camera.c). Empty when the site is not found."""
+    base = pe_sections.image_base(pe)
+    c = camera_max_height_site(pe, layout)
+    t = coff_link.find(sym, 'sage_camera_max_height_hook')
+    if c is None or t is None: return []
+    new = b'\xE8' + struct.pack('<i', t - (base + c + 5)) + bytes([NOP, NOP])
+    return [Edit('camera max height', c, b'\xD9\x5E\x08\x80\x7D\xFF\x00', new)]
+
+
+def camera_max_height_site(pe, layout):
+    """RVA of the store of the map's cameraMaxHeight into the camera's limits, or None. The function asks the map for
+    the value ("fstp [esi+8]; cmp byte [ebp-1], 0" = found?) and otherwise falls back to GlobalData's
+    DefaultCameraMaxHeight ("jne; mov eax, [TheGlobalData]; fld [eax+off]; fstp [esi+8]"). Must match exactly once."""
+    import sage_fps
+    off = sage_fps.ini_field_offset(pe, 'DefaultCameraMaxHeight')
+    if not off: return None
+    gd = pe_sections.image_base(pe) + layout['timing.global_data_pointer']
+    sig = (b'\xD9\x5E\x08\x80\x7D\xFF\x00\x75\x0E\xA1' + struct.pack('<I', gd) + b'\xD9\x80' + struct.pack('<I', off) +
+           b'\xD9\x5E\x08')
+    i = pe.find(sig)
+    if i < 0 or pe.find(sig, i + 1) >= 0: return None
+    for sec in pe_sections.sections(pe):
+        if sec[3] <= i < sec[3] + sec[4]: return sec[1] + i - sec[3]
+    return None
 
 
 def apply_edits(pe, edits):

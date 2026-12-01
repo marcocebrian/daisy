@@ -315,6 +315,7 @@ static void yield_now(void) {
     run = (now - last) * tick < 20000.0 ? run + 1 : 0;   /* within 20 us of the previous one */
     if (on && run > 200) usleep(100); else sched_yield();
     last = mach_absolute_time();
+    if (pe2_prof_on) { extern _Atomic uint64_t pe2_yield_ns; pe2_yield_ns += (uint64_t)((last - now) * tick); }   /* prof.c: time spent yielding */
 }
 NATIVE(kernel32, Sleep, 1) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); } else usleep(a[0] * 1000); return 0; }
 NATIVE(kernel32, SleepEx, 2) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); } else usleep(a[0] * 1000); return 0; }

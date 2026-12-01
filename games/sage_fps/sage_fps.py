@@ -3,9 +3,10 @@
 before DAISY converts it. Only for these games; DAISY's engine is not involved.
 
   sage_fps.py check <exe>                       print the resolved layout (JSON); exit 2 if not a supported build
-  sage_fps.py bake <exe> <out> [--fps 60]       write the patched exe to <out> (only if it changed); the game's own
+  sage_fps.py bake <exe> <out> [--fps 30]       write the patched exe to <out> (only if it changed); the game's own
                                                 file is never touched. Exit 0 baked, 2 not a supported game, 1 error.
-DAISY's tools/build.py runs `bake` on every program it converts (DAISY_SAGE_FPS=off|45|60|75|90, default 60).
+DAISY's tools/build.py runs `bake` on every program it converts (DAISY_SAGE_FPS=off|30|45|60|75|90, default 30: the
+game's own rate with only DAISY's camera edit).
 """
 import json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -52,6 +53,37 @@ def _f32(pe, rva):
     return struct.unpack('<f', pe_sections.read(pe, rva, 4))[0].hex() + 'f'
 
 
+def ini_field_offset(pe, name, anchor='UseFPSLimit', anchor_offset=0x52):
+    """Offset in GlobalData of a GameData.ini field, read from the game's own field table ({name, parser, data,
+    offset} entries, 16 bytes each). The entry must sit in the same table as `anchor`, whose offset the layout
+    already proves (GLOBAL_DATA_USE_FPS_LIMIT); 0 when not found (the feature stays off)."""
+    import struct
+    import pe_sections
+    base = pe_sections.image_base(pe)
+    lo, hi = pe_sections.code_range(pe)
+    def entries(field):
+        out, s = [], field.encode() + b'\0'
+        i = pe.find(s)
+        while i > 0:
+            if pe[i - 1] == 0:
+                va = None
+                for sec in pe_sections.sections(pe):
+                    rva, vsize, raw, rsize = sec[1], sec[2], sec[3], sec[4]
+                    if raw <= i < raw + rsize: va = base + rva + i - raw
+                if va:
+                    j = pe.find(struct.pack('<I', va))
+                    while j >= 0:
+                        _, parser, _, off = struct.unpack_from('<IIII', pe, j)
+                        if base + lo <= parser < base + hi and off < 0x4000: out.append((j, off))
+                        j = pe.find(struct.pack('<I', va), j + 1)
+            i = pe.find(s, i + 1)
+        return out
+    anchors = [j for j, off in entries(anchor) if off == anchor_offset]
+    for j, off in entries(name):
+        if any(abs(j - a) < 0x2000 and (j - a) % 16 == 0 for a in anchors): return off
+    return 0
+
+
 def baked_header(layout, fps, pe):
     """baked_layout.h: the resolved layout as a C initializer, the target rate, the retail values the hooks start
     with, the game's import slots and its code range (i686/daisy_glue.c, upstream/*.c under SAGE_DAISY)."""
@@ -79,6 +111,10 @@ def baked_header(layout, fps, pe):
              f"#define SAGE_RETAIL_SHAKE_DECAY {_f32(pe, L['camera_input.retail_shake_decay'])}",
              f"#define SAGE_IAT_timeGetTime {base + slots['winmm.dll!timeGetTime']:#x}u",
              f"#define SAGE_IAT_OutputDebugStringA {base + slots['kernel32.dll!OutputDebugStringA']:#x}u",
+             f"#define SAGE_IAT_GetModuleHandleA {base + slots.get('kernel32.dll!GetModuleHandleA', -base):#x}u",
+             f"#define SAGE_IAT_GetProcAddress {base + slots.get('kernel32.dll!GetProcAddress', -base):#x}u",
+             f"#define SAGE_GD_CAMERA_MAX_HEIGHT {ini_field_offset(pe, 'DefaultCameraMaxHeight'):#x}u",
+             f"#define SAGE_GLOBAL_DATA_POINTER {base + L['timing.global_data_pointer']:#x}u",
              f'#define SAGE_ORIGINAL_TARGET_COUNT {len(ORIGINAL_TARGETS)}',
              '#define SAGE_BAKED_LAYOUT ' + _c_init(tree), '']
     return '\n'.join(lines)
@@ -99,7 +135,8 @@ def compile_hooks(layout, fps, pe):
     out = os.path.join(BUILD, 'hooks'); os.makedirs(out, exist_ok=True)
     open(os.path.join(out, 'baked_layout.h'), 'w').write(baked_header(layout, fps, pe))
     objs = []
-    for src in ('upstream/game_patches.c', 'upstream/runtime.c', 'i686/daisy_glue.c'):
+    srcs = ('upstream/game_patches.c', 'upstream/runtime.c', 'i686/daisy_glue.c') if fps != 30 else ()
+    for src in srcs + ('i686/camera.c',):
         o = os.path.join(out, os.path.basename(src)[:-2] + '.obj')
         r = subprocess.run(['clang'] + CFLAGS + ['-I', out, '-I', os.path.join(HERE, 'i686'), '-I', os.path.join(HERE, 'shim'),
                             '-I', os.path.join(HERE, 'upstream'), '-c', os.path.join(HERE, src), '-o', o],
@@ -119,14 +156,14 @@ def build_hooks(pe, layout, fps):
     L = coff_link.link(objs, base + crva, base + drva, {})
     import struct
     code = bytearray(L.code); a = coff_link.find(L.symbols, 'sage_original_anchor')
-    for i, k in enumerate(ORIGINAL_TARGETS):
+    for i, k in enumerate(ORIGINAL_TARGETS if a is not None else ()):
         at = a + 5 * i
         if code[at - base - crva] != 0xE8: raise RuntimeError('sage_original_anchor: unexpected code')
         struct.pack_into('<i', code, at - base - crva + 1, base + layout[k] - (at + 5))
     return L._replace(code=bytes(code)), crva, drva
 
 
-RATES = (45, 60, 75, 90)
+RATES = (30, 45, 60, 75, 90)   # 30: the game's own rate, only DAISY's camera edit (bake.py)
 
 
 def bake(exe, fps=60):
@@ -136,11 +173,13 @@ def bake(exe, fps=60):
     pe = open(exe, 'rb').read()
     layout = resolve(exe)
     linked, crva, drva = build_hooks(pe, layout, fps)
-    edits = B.plan_edits(layout, pe, linked.symbols)
+    edits = B.plan_edits(layout, pe, linked.symbols) if fps != 30 else B.daisy_edits(layout, pe, linked.symbols)
+    if not edits: raise Unsupported('sage_fps: nothing to bake (camera site not found)')
     out, c2, d2 = pe_sections.add_sections(B.apply_edits(pe, edits), linked.code, linked.data, linked.bss_size)
     assert (c2, d2) == (crva, drva)
     base = pe_sections.image_base(pe)
-    return out, f'sage_fps: {layout["target_name"]}, {fps} fps, {len(edits)} code edits, hooks at {base + crva:#x}'
+    what = f'{fps} fps' if fps != 30 else 'game rate (30 fps), camera only'
+    return out, f'sage_fps: {layout["target_name"]}, {what}, {len(edits)} code edits, hooks at {base + crva:#x}'
 
 
 def main(argv):
@@ -149,7 +188,7 @@ def main(argv):
         except Unsupported as e: print(e); return 2
         return 0
     if len(argv) >= 4 and argv[1] == 'bake':
-        fps = int(argv[argv.index('--fps') + 1]) if '--fps' in argv else 60
+        fps = int(argv[argv.index('--fps') + 1]) if '--fps' in argv else 30
         try: data, summary = bake(argv[2], fps)
         except Unsupported as e: print(e); return 2
         except Exception as e: print(f'sage_fps: {e}', file=sys.stderr); return 1

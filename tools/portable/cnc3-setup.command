@@ -3,7 +3,7 @@
 #   - their player name: the profile and the LAN name (a copied folder carries the previous owner's)
 #   - their own CD key, as the Windows installer stored it (HKLM\...\ergc in registry.txt). A LAN game tells players
 #     apart by it; each player needs their own, from their own copy (Steam, EA app, box).
-#   - graphics: always the best for this Mac (no choices), every option at its highest, anti-aliasing on
+#   - graphics: always the best for this Mac (no choices), every option at its highest, anti-aliasing on at full size (off when MetalFX upscales half the size)
 # Quit the game first. Double-click this file in Finder.
 cd "$(dirname "$0")" || exit 1
 GAME="${GAME:-__GAME__}"                       # "Command and Conquer 3 Tiberium Wars" or "... Kanes Wrath"
@@ -54,18 +54,21 @@ pw=${px%% *}; ph=${px##* }; [ -n "$pw" ] && [ "$pw" -gt 0 ] 2>/dev/null || { pw=
 hw=$((pw / 2)); hh=$((ph / 2))
 chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
 case "$chip" in *Max*|*Ultra*|*Pro*) big=1;; *) big=0;; esac
-# what "Best for this Mac" picks, every option at its highest, anti-aliasing on (FXAA) and
+# what "Best for this Mac" picks, every option at its highest, anti-aliasing at full size only (below) and
 # upscaling to the screen's pixels (MetalFX) when the game draws smaller: a Pro/Max/Ultra draws the
 # display's own size up to 4K (3840 wide) and half above it (5K, 6K); an M1/M2/M3 without Pro draws its own size up to
 # 1920 wide and half above it (an Air: 1440x900, upscaled by MetalFX)
 if [ $big = 1 ]; then [ $pw -le 3840 ] && auto="$pw $ph" || auto="$hw $hh"; else [ $pw -le 1920 ] && auto="$pw $ph" || auto="$hw $hh"; fi
-# No choices: always the best for this Mac. Every option at its highest, anti-aliasing on. The resolution is always one
-# of the sizes DAISY lists to the game (a size missing from that list makes C&C 3 draw no units: they look transparent).
+# No choices: always the best for this Mac. Every option at its highest. Anti-aliasing (the game's option, FXAA under
+# DAISY) only when the game draws the display's full size: with half the size MetalFX alone looks sharper (FXAA before
+# the upscaler softens it). The player can still turn it on in the game. The resolution is always one of the sizes
+# DAISY lists to the game (a size missing from that list makes C&C 3 draw no units: they look transparent).
 res="$auto"
+[ "$res" = "$pw $ph" ] && aa=1 || aa=0
 opt="$PROFILES/$name/Options.ini"
 cat > "$opt" <<OPTIONS
 AnimationLOD = UltraHigh
-AntiAliasingLOD = 1
+AntiAliasingLOD = $aa
 AudioQualitySetting = High
 Brightness = 50
 DecalLOD = High

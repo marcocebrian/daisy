@@ -1,4 +1,4 @@
-"""The code edits baked into the exe are exactly the ones the upstream installer writes at run time."""
+"""The code edits baked into the exe are exactly the ones the upstream installer writes at run time, then DAISY's own."""
 import os, struct, sys, unittest
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -21,6 +21,9 @@ UPSTREAM_CODE_WRITES = [
     'display limiter branch', 'retail frame-limiter interval',
 ]
 
+DAISY_CODE_WRITES = ['camera max height']   # DAISY only, after upstream's (bake.py camera_max_height_site)
+
+
 @unittest.skipUnless(os.path.exists(KW), 'KW exe not present')
 class Bake(unittest.TestCase):
     @classmethod
@@ -34,7 +37,16 @@ class Bake(unittest.TestCase):
         cls.base = pe_sections.image_base(cls.pe)
 
     def test_edit_count_matches_upstream(self):
-        self.assertEqual([e.name for e in self.edits], UPSTREAM_CODE_WRITES)
+        # upstream's code writes, in order, then the DAISY-only ones
+        self.assertEqual([e.name for e in self.edits], UPSTREAM_CODE_WRITES + DAISY_CODE_WRITES)
+
+    def test_camera_max_height_site(self):
+        import bake, struct
+        e = next(e for e in self.edits if e.name == 'camera max height')
+        self.assertEqual(e.rva + self.base, 0x76a100)   # KW 1.02 EA/Origin 2009
+        target = self.base + e.rva + 5 + struct.unpack_from('<i', e.new, 1)[0]
+        self.assertEqual(e.new[0], 0xE8); self.assertEqual(e.new[5:], b'\x90\x90')
+        self.assertLess(self.base + self.crva - 1, target)
 
     def test_every_old_matches_image(self):
         import pe_sections

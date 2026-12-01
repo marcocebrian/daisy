@@ -36,8 +36,10 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
 - Converted apps draw at the screen's real pixels (they were marked low-resolution, so Retina Macs showed half the detail).
 - Anti-aliasing (FXAA) is on by default; a game's own option can turn it off (C&C 3: Options > Display). `PE2_AA=off`.
 - A frame smaller than the screen is upscaled with Apple's MetalFX (`PE2_SCALE=sharp` for plain pixel doubling).
-- C&C 3 Tiberium Wars and Kane's Wrath draw at 60 fps (game speed unchanged): the SAGE FPS patch is applied
-  automatically when they are converted (`games/sage_fps`; `DAISY_SAGE_FPS=off` keeps 30).
+- C&C 3 Tiberium Wars and Kane's Wrath keep their own 30 fps: the SAGE FPS patch (`games/sage_fps`) is available
+  with `DAISY_SAGE_FPS=60` but off by default, because a logic tick then waits for 4 frames and under Rosetta a big
+  battle cannot draw 60: the game slows down. On screens wider than a 16" MacBook the camera zooms out further (up to
+  1.5x on a 27"), baked automatically when they are converted.
 - Correct rendering of C&C 3's effects: relative constant reads with the shader's own values (no white flashes),
   point sprites, scaled `StretchRect` (Tiberium glow, heat haze), the real display mode.
 - The 64-bit Direct3D 9 layer builds from the same sources again.

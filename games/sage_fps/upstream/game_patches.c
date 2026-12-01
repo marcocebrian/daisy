@@ -41,6 +41,9 @@ static u32 g_w3d_time_remainder;
 static u32 g_audio_update_accumulator;
 static u32 g_limiter_interval_remainder;
 static u32 g_limiter_interval_divisor;
+#ifdef SAGE_DAISY
+static u32 g_sched_last_call, g_sched_last_interval, g_sched_debt;   /* get_retail_limiter_interval's schedule */
+#endif
 static u32 g_keyboard_last_poll_ms;
 static u32 g_keyboard_time_remainder;
 static BOOL g_keyboard_repeat_tick;
@@ -189,6 +192,9 @@ static int THISCALL held_zoom_out_at_retail_speed(
  * exclusive phase limit for every integral ratio from three through six.
  */
 static u32 STDCALL get_phase_batch_limit(u32 phase, u32 ratio) {
+#ifdef SAGE_DAISY
+    { extern void sage_daisy_count(int logic); if (phase == 1u) sage_daisy_count(1); }   /* one per logic tick */
+#endif
     /* ceil(ratio * phase / 6) identifies this phase's client-frame slice. */
     u32 client_slot = (ratio * phase + LOGIC_PHASE_COUNT - 1u) / LOGIC_PHASE_COUNT;
     /* The stock loop increments EDI first, hence the exclusive +1 limit. */
@@ -328,6 +334,7 @@ static u32 STDCALL get_retail_limiter_interval(void *engine_pointer) {
         (u8 *)engine_pointer + ENGINE_PACING_UPDATE_MULTIPLIER);
     if (signed_multiplier < 1) signed_multiplier = 1;
 #ifdef SAGE_DAISY
+    { extern void sage_daisy_count(int logic); sage_daisy_count(0); }   /* one per client frame */
     /*
      * SAGE_DAISY: pace by the configured ratio, not the engine's adaptive
      * multiplier. The engine sets that multiplier to trunc(measuredFPS / 15)
@@ -383,6 +390,59 @@ static u32 STDCALL get_retail_limiter_interval(void *engine_pointer) {
     scaled = g_limiter_interval_remainder + logic_cycle_budget_ms;
     interval = scaled / multiplier;
     g_limiter_interval_remainder = scaled % multiplier;
+#ifdef SAGE_DAISY
+    {   /* PE2_TRACE: what sets the frame interval, when it changes */
+        static u32 s_scale_bits, s_logic_bits;
+        u32 raw_scale = load_u32(game_address(g_game, pacing->network_scale));
+        u32 raw_logic = load_u32(game_address(g_game, pacing->milliseconds_per_logic_frame));
+        if (raw_scale != s_scale_bits || raw_logic != s_logic_bits) {
+            s_scale_bits = raw_scale; s_logic_bits = raw_logic;
+            log_u32("pacing: network scale x1000=", (u32)(*(float *)&raw_scale * 1000.0f));
+            log_u32("pacing: ms per logic frame x1000=", (u32)(*(float *)&raw_logic * 1000.0f));
+            log_u32("pacing: client frame interval ms=", interval);
+        }
+    }
+    {
+        /*
+         * SAGE_DAISY: keep a schedule. The stock limiter waits until each
+         * frame has lasted the interval and never gives back what a frame ran
+         * over. With the patch one frame of each logic tick carries the heavy
+         * logic phases and the others are light: in a big battle the heavy one
+         * runs over and the light ones are still padded, so ticks stretch
+         * (smooth slow motion) while the CPU sits in the wait. Here a frame's
+         * wait shrinks by what earlier frames ran late, so the cycle comes back
+         * to its budget whenever the work allows. The debt is capped at two
+         * logic cycles: a pause or a hitch does not fast-forward the game.
+         */
+        u32 now = timeGetTime();
+        if (g_sched_last_call != 0u) {
+            u32 took = now - g_sched_last_call;
+            if (took > g_sched_last_interval) g_sched_debt += took - g_sched_last_interval;
+            else g_sched_debt = g_sched_debt > g_sched_last_interval - took ? g_sched_debt - (g_sched_last_interval - took) : 0u;
+            if (g_sched_debt > 2u * logic_cycle_budget_ms) g_sched_debt = 2u * logic_cycle_budget_ms;
+        }
+        {   /* PE2_TRACE: every 5 s, what the schedule saw */
+            static u32 t0, n, sum_took, max_took, n_skip, sum_ret, sum_debt;
+            u32 took = g_sched_last_call ? now - g_sched_last_call : 0u;
+            if (!t0) t0 = now;
+            n++; sum_took += took; if (took > max_took) max_took = took;
+            sum_debt += g_sched_debt; if (g_sched_debt >= interval) n_skip++;
+            sum_ret += g_sched_debt >= interval ? 1u : interval - g_sched_debt;
+            if (now - t0 >= 5000u && n) {
+                log_u32("schedule: frames=", n);
+                log_u32("schedule: average frame ms x10=", sum_took * 10u / n);
+                log_u32("schedule: longest frame ms=", max_took);
+                log_u32("schedule: frames with no wait=", n_skip);
+                log_u32("schedule: average wait target ms x10=", sum_ret * 10u / n);
+                log_u32("schedule: average debt ms=", sum_debt / n);
+                t0 = now; n = sum_took = max_took = n_skip = sum_ret = sum_debt = 0;
+            }
+        }
+        g_sched_last_call = now;
+        g_sched_last_interval = interval;
+        interval = g_sched_debt >= interval ? 1u : interval - g_sched_debt;
+    }
+#endif
     return interval != 0u ? interval : 1u;
 }
 
@@ -1084,6 +1144,9 @@ void game_patches_reset_state(void) {
         g_w3d_time_remainder = 0;
         g_limiter_interval_remainder = 0;
         g_limiter_interval_divisor = 0;
+#ifdef SAGE_DAISY
+        g_sched_last_call = g_sched_debt = 0;   /* loading is not a debt to catch up */
+#endif
         reset_keyboard_clock();
         /* First direct reader gets floor(990/FPS); the hook distributes remainder. */
         *(u32 *)game_address(g_game, g_game->timing.w3d_milliseconds_per_frame) =

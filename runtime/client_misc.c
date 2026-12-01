@@ -13,6 +13,12 @@
 static uint32_t g_gdi = 0x00060000;
 NATIVE(gdi32, GetDeviceCaps, 2) {
     CGRect b = CGDisplayBounds(CGMainDisplayID());
+    if (a[1] == 4 || a[1] == 6) {   /* HORZSIZE, VERTSIZE: the display's size in mm (PE2_SCREEN_MM=<w>x<h> overrides) */
+        const char *e = getenv("PE2_SCREEN_MM"); int w, h;
+        CGSize s = e && sscanf(e, "%dx%d", &w, &h) == 2 && w > 0 && h > 0 ? CGSizeMake(w, h) : CGDisplayScreenSize(CGMainDisplayID());
+        if (!(s.width > 0 && s.height > 0)) s = CGSizeMake(500, 300);
+        return (uint32_t)((a[1] == 4 ? s.width : s.height) + 0.5);
+    }
     switch (a[1]) { case 8: return b.size.width; case 10: return b.size.height; case 12: return 32; case 14: return 1;
                     case 88: case 90: return 96; case 116: return 60; case 24: return 0xffffffff; default: return 0; }
 }

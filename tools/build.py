@@ -120,10 +120,12 @@ def sage_fps_exe(path, gamedir, datadir):
     unchanged) is baked into the exe. The loader builds the game's image from the exe in its folder when the game runs,
     so the baked exe must be that file: with --data it goes into the app's copy (the folder built from is left alone);
     without, the folder is DAISY's own copy and its exe is replaced, the original kept beside it as <exe>.orig (the
-    input of later builds). Returns the file to rewrite. Any other program is left alone. DAISY_SAGE_FPS=off restores
-    the original; 45|60|75|90 picks the rate (60)."""
+    input of later builds). Returns the file to rewrite. Any other program is left alone. By default (30) the game keeps
+    its own 30 fps and only DAISY's camera edit is baked (60 fps slowed big battles down: each logic tick waits for 4
+    frames, and under Rosetta a big battle cannot draw 60). DAISY_SAGE_FPS=off restores the original; 45|60|75|90
+    adds the FPS patch at that rate."""
     import shutil
-    want = os.environ.get('DAISY_SAGE_FPS', '60')
+    want = os.environ.get('DAISY_SAGE_FPS', '30')
     tool = os.path.join(HERE, 'games', 'sage_fps', 'sage_fps.py')
     target = os.path.join(datadir, os.path.relpath(path, gamedir)) if datadir else path
     orig = path + '.orig' if os.path.exists(path + '.orig') else None   # a folder DAISY baked before: start from the original

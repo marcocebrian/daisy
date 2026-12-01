@@ -2,6 +2,8 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 #ifdef __OBJC__
 #include <CoreGraphics/CoreGraphics.h>
 /* the primary screen's size in points. [NSScreen mainScreen] is main-thread only and is nil while the app is still
@@ -11,6 +13,14 @@
    Windows switches the display mode; otherwise the Mac display's size in points */
 static int g_w64_mw, g_w64_mh;
 static inline CGSize w64_screen(void) { if (g_w64_mw > 0 && g_w64_mh > 0) return CGSizeMake(g_w64_mw, g_w64_mh); return CGDisplayBounds(CGMainDisplayID()).size; }
+/* The main display's physical size in millimetres (gdi32 GetDeviceCaps HORZSIZE/VERTSIZE): CGDisplayScreenSize, or
+   PE2_SCREEN_MM=<w>x<h> to try another screen; 500x300 when the display does not say. */
+static inline CGSize w64_screen_mm(void) {
+    const char *e = getenv("PE2_SCREEN_MM"); int w, h;
+    if (e && sscanf(e, "%dx%d", &w, &h) == 2 && w > 0 && h > 0) return CGSizeMake(w, h);
+    CGSize s = CGDisplayScreenSize(CGMainDisplayID());
+    return s.width > 0 && s.height > 0 ? s : CGSizeMake(500, 300);
+}
 #endif
 #ifdef DAISY_W32
 #include "w32.h"

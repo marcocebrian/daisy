@@ -85,3 +85,21 @@ void patch_transaction_rollback(PatchTransaction *t) {
 __attribute__((naked, noinline)) void sage_original_anchor(void) {
     __asm__ volatile(".rept " SAGE_STR(SAGE_ORIGINAL_TARGET_COUNT) "\n\t.byte 0xE8, 0, 0, 0, 0\n\t.endr\n\tret");
 }
+
+/* ---- game speed (PE2_TRACE: "sage_fps: game speed ...") ----
+   Every 5 s of wall time: logic ticks per second against the authoritative 15 (100 = real time) and client frames per
+   second. With the patch one tick takes target/15 client frames, so the speed is frames / target unless something else
+   stretches the ticks: a slowdown that the frame rate does not explain shows here. */
+void sage_daisy_count(int logic) {
+    static u32 t0, ticks, frames;
+    u32 now = timeGetTime(), dt;
+    if (!t0) t0 = now;
+    if (logic) ticks++; else frames++;
+    dt = now - t0;
+    if (dt < 5000u) return;
+    log_text("game speed (percent of real time)=");
+    { char b[12]; int i = 11; u32 v = (ticks * 100000u + dt * 15u / 2u) / (dt * 15u); b[i] = 0;
+      do { b[--i] = (char)('0' + v % 10u); v /= 10u; } while (v); log_text(b + i); }
+    log_u32(", client frames/s=", (frames * 1000u + dt / 2u) / dt);
+    t0 = now; ticks = frames = 0;
+}

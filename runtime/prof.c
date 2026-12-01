@@ -79,6 +79,7 @@ static void report(const char *tag, _Atomic uint64_t *addr, _Atomic uint32_t *co
         fprintf(stderr, "%s: %5.1f%% %#llx %s+%#llx %s\n", tag, 100.0 * h[i].n / total, (unsigned long long)h[i].pc, nm ? nm : "?", (unsigned long long)off, lib ? lib + 1 : "");
     }
 }
+_Atomic uint64_t pe2_yield_ns;   /* k32_core.c yield_now: wall time inside Sleep(0)/SwitchToThread, all threads */
 static void *dumper(void *arg) {
     int secs = (int)(intptr_t)arg; static hit h[PROF_N];
     for (;;) {
@@ -87,7 +88,7 @@ static void *dumper(void *arg) {
         { uint32_t tot = 0, best[6] = {0}, bi[6] = {0};
           for (int i = 0; i < SPIN_N; i++) { uint32_t c = atomic_load(&s_cnt[i]); tot += c;
               for (int j = 0; j < 6; j++) if (c > best[j]) { for (int k = 5; k > j; k--) { best[k] = best[k - 1]; bi[k] = bi[k - 1]; } best[j] = c; bi[j] = i; break; } }
-          if (tot) { fprintf(stderr, "prof yields: %u Sleep(0)/SwitchToThread in %d s; by caller:", tot, secs);
+          if (tot) { fprintf(stderr, "prof yields: %u Sleep(0)/SwitchToThread in %d s, %.0f ms inside them; by caller:", tot, secs, atomic_exchange(&pe2_yield_ns, 0) / 1e6);
               for (int j = 0; j < 6 && best[j]; j++) fprintf(stderr, " %#x x%u (main %u)", atomic_load(&s_ret[bi[j]]), best[j], atomic_load(&s_main[bi[j]]));
               fprintf(stderr, "\n"); }
           for (int i = 0; i < SPIN_N; i++) { atomic_store(&s_cnt[i], 0); atomic_store(&s_main[i], 0); atomic_store(&s_ret[i], 0); } }

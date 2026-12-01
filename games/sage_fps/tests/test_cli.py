@@ -15,7 +15,7 @@ class Cli(unittest.TestCase):
     def test_bake_twice_is_identical(self):
         out = os.path.join(self.d, 'cnc3ep1.dat'); before = sha(KW)
         r = run('bake', KW, out); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('60 fps', r.stdout)
+        self.assertIn('camera only, 1 code edits', r.stdout)   # default: the game's own 30 fps, DAISY's camera edit
         first, mtime = sha(out), os.path.getmtime(out)
         r = run('bake', KW, out); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(sha(out), first)
@@ -29,6 +29,11 @@ class Cli(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertFalse(os.path.exists(out))
         self.assertEqual(sha(OTHER), before)
+
+    def test_fps_patch_on_request(self):
+        r = run('bake', KW, os.path.join(self.d, 'o.dat'), '--fps', '60')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('60 fps, 27 code edits', r.stdout)
 
     def test_bad_fps_is_refused(self):
         r = run('bake', KW, os.path.join(self.d, 'o.dat'), '--fps', '50')
