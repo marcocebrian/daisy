@@ -110,7 +110,9 @@ COM(IDirect3D9, CheckDeviceFormat, 7) {
 /* (this, adapter, devtype, format, windowed, type, pQualityLevels) */
 /* NONMASKABLE (quality 0-3), 2x and 4x are offered and served with FXAA at present (d3d9_post.m): surfaces stay single-sample, so a game's
    anti-aliasing option smooths edges without multisampled targets (d3d9_device.m aa_wanted) */
+int pe2_d3d_ms_queried;   /* the game checked for multisampling: its own anti-aliasing option decides (d3d_aa_choice) */
 COM(IDirect3D9, CheckDeviceMultiSampleType, 7) {
+    if (a[5]) pe2_d3d_ms_queried = 1;
     /* type 1 (NONMASKABLE) is what C&C 3 asks for, with a quality level it chooses from the count given here */
     if (a[6]) *(uint32_t *)P(a[6]) = a[5] == 1 ? 4 : 1;
     uint32_t r = a[5] <= 2 || a[5] == 4 ? D3D_OK : D3DERR_NOTAVAILABLE;

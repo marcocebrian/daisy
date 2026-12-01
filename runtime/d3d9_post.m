@@ -5,6 +5,7 @@
 #import "d3d9_post.h"
 #import <MetalFX/MetalFX.h>
 #include <stdio.h>
+#include <string.h>
 
 static const char *POST_SRC =
 "#include <metal_stdlib>\n"
@@ -166,4 +167,10 @@ int d3d_post_encode(d3d_post *p, id<MTLCommandBuffer> cb, id<MTLTexture> src, id
     }
     draw(p, cb, p->copy, in, dst);
     return 1;
+}
+
+int d3d_aa_choice(const char *env, uint32_t ms_type, int queried) {
+    if (env) return strcmp(env, "off") != 0;
+    if (ms_type >= 1) return 1;
+    return !queried;
 }

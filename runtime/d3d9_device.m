@@ -390,11 +390,10 @@ static void make_backbuffer(device *d) {
     else pe2_set_mode(d->hwnd, 0, 0);               /* windowed (again, after a Reset)  */
     set_default_viewport(d);
 }
-/* FXAA at present: PE2_AA=fxaa or off decides; without it, on when the game asks for multisampling */
+/* FXAA at present: on by default; off when the game checked for multisampling and chose none (d3d_aa_choice) */
 static int aa_wanted(device *d) {
-    const char *e = getenv("PE2_AA");
-    if (e) return !strcmp(e, "fxaa");
-    return d->pp[4] >= 1;   /* D3DPRESENT_PARAMETERS.MultiSampleType: NONMASKABLE (1) or a sample count */
+    extern int pe2_d3d_ms_queried;   /* the game asked CheckDeviceMultiSampleType (d3d9_api.m) */
+    return d3d_aa_choice(getenv("PE2_AA"), d->pp[4], pe2_d3d_ms_queried);
 }
 COM(IDirect3D9, CreateDevice, 7) {
     @autoreleasepool {

@@ -60,6 +60,12 @@ int main(void) {
           for (int i = 0; i < 48 * 48 && ok; i++) if (r[i * 4 + 1] < 250 || r[i * 4] > 5 || r[i * 4 + 2] > 5) ok = 0;
           check("post_other_format_upscales", ok); free(r); }
         check("post_metalfx_used", d3d_post_metalfx_ok(p) == 1);
+        /* post_aa_default_on: FXAA unless the game checked for multisampling and chose none, or PE2_AA=off */
+        check("post_aa_default_on",
+              d3d_aa_choice(0, 0, 0) == 1 &&            /* a game that never mentions anti-aliasing */
+              d3d_aa_choice(0, 1, 1) == 1 &&            /* asked for it (C&C 3: NONMASKABLE) */
+              d3d_aa_choice(0, 0, 1) == 0 &&            /* checked for it, chose none: its own option is off */
+              d3d_aa_choice("off", 1, 1) == 0 && d3d_aa_choice("fxaa", 0, 1) == 1);
     }
     return fails ? 1 : 0;
 }
