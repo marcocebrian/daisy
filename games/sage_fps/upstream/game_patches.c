@@ -952,11 +952,13 @@ static void install_frame_limiter(PatchInstaller *installer) {
 /* Never runs: direct calls to every hook, so DAISY's converter finds the ones reached only through pointers written
    at run time (vtable slots) as code. */
 volatile int g_sage_never;
-void sage_discovery_anchor(void) {
-    scroll_by_at_retail_speed(0, 0); held_zoom_in_at_retail_speed(0, 0, 0, 0, 0); held_zoom_out_at_retail_speed(0, 0, 0, 0, 0);
-    get_phase_batch_limit(0, 1); update_phase_interpolation(0); is_client_slice_end(0); advance_w3d_time(0);
-    get_retail_visual_frame(0); update_particles_at_retail_rate(0); get_retail_limiter_interval(0);
-    update_audio_at_retail_rate(0); poll_keyboard_at_retail_rate(0); check_keyboard_repeat_at_retail_rate(0);
+#define SAGE_CALL(f) __asm__ volatile("call %P0" :: "i"(f))   /* a real CALL to the function itself, never inlined */
+__attribute__((noinline)) void sage_discovery_anchor(void) {
+    SAGE_CALL(scroll_by_at_retail_speed); SAGE_CALL(held_zoom_in_at_retail_speed); SAGE_CALL(held_zoom_out_at_retail_speed);
+    SAGE_CALL(get_phase_batch_limit); SAGE_CALL(update_phase_interpolation); SAGE_CALL(is_client_slice_end);
+    SAGE_CALL(advance_w3d_time); SAGE_CALL(get_retail_visual_frame); SAGE_CALL(update_particles_at_retail_rate);
+    SAGE_CALL(get_retail_limiter_interval); SAGE_CALL(update_audio_at_retail_rate); SAGE_CALL(poll_keyboard_at_retail_rate);
+    SAGE_CALL(check_keyboard_repeat_at_retail_rate);
 }
 #endif
 
