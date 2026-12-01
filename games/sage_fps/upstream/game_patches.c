@@ -327,7 +327,31 @@ static u32 STDCALL get_retail_limiter_interval(void *engine_pointer) {
     signed_multiplier = *(volatile i32 *)(
         (u8 *)engine_pointer + ENGINE_PACING_UPDATE_MULTIPLIER);
     if (signed_multiplier < 1) signed_multiplier = 1;
+#ifdef SAGE_DAISY
+    /*
+     * SAGE_DAISY: pace by the configured ratio, not the engine's adaptive
+     * multiplier. The engine sets that multiplier to trunc(measuredFPS / 15)
+     * once the 64-frame average falls 0.9 ratio below it (stock 30 fps: below
+     * ~16 fps; at 60 fps: below ~47 fps, one heavy battle on an M1). The
+     * logic scheduler still needs targetFPS / 15 client frames per tick, so a
+     * lowered multiplier stretches every tick (3 of 4 = 75% speed, 2 of 4 =
+     * 50%) while the picture stays smooth, and the limiter then caps the
+     * measured rate at multiplier * 15, so it can never climb back: slow
+     * motion until the next session (loading a save) resets it.
+     */
+    {
+        static i32 s_logged_multiplier;
+        if (signed_multiplier != s_logged_multiplier) {
+            s_logged_multiplier = signed_multiplier;
+            log_u32("Engine adaptive multiplier now (pacing keeps the target ratio)=",
+                    (u32)signed_multiplier);
+        }
+    }
+    multiplier = g_config->target_fps / LOGIC_FPS;
+    if (multiplier < 1u) multiplier = 1u;
+#else
     multiplier = (u32)signed_multiplier;
+#endif
 
     scale = *(volatile float *)game_address(g_game, pacing->network_scale);
     if (!(scale >= 0.5f)) scale = 0.5f;
