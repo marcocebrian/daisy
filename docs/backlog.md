@@ -22,8 +22,8 @@ resolution, three resolutions, tooltip key names, setup script without choices).
 
 ## Games
 
-5. **Tiberium Wars.** The FPS patch supports TW 1.09/1.10 (no-argument bootstrap variant), untested here: TW files are
-   not on this Mac. Run `games/sage_fps/sage_fps.py check`, convert, play a skirmish, check tooltips and game speed.
+5. **Tiberium Wars.** The T5 portable (TW 1.9) is baked (26 edits) and converted with DAISY 1.3; not played yet. Play a
+   skirmish: "FPS patch installed successfully" with `PE2_TRACE=1`, 60 fps, tooltips, game speed.
 6. **Real drag-and-drop test.** Convert KW from its original folder with DAISY.app (reinstalls `/Applications/KW.app` and
    its game folder: back up the profile first).
 7. **LAN between two Macs with the FPS patch.** Upstream warns of desyncs in long online matches; check a long LAN match
@@ -31,9 +31,9 @@ resolution, three resolutions, tooltip key names, setup script without choices).
 
 ## Distribution
 
-8. **Rebuild the portables and DMG on T5** with today's build (T5 was not connected).
-9. **Upstream PR** to nullmoth/daisy (later): all of it ships in DAISY; the FPS patch lives in `games/sage_fps` with its
-   own licence (WTFPL) and README and applies only to supported C&C 3 / Kane's Wrath exes.
+8. Done 2026-12-01: DAISY 1.3 released (fork), portables and DMG on T5 rebuilt.
+9. Done 2026-12-01: upstream PRs nullmoth/daisy #21 (FXAA, MetalFX, Retina), #22 (key names), #23 (three resolutions),
+   #24 (FPS patch), stacked on #20. Watch them for review.
 
 ## Known, older
 
