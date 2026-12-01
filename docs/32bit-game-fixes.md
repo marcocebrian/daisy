@@ -254,6 +254,15 @@ all registers. About 60% fewer constants per draw than sending all. `shader_info
 Diagnostics: `PE2_CONST_POISON=1` fills every register past the count with NaN, so a shader reading past it shows on
 any Mac; `PE2_NO_STATE_CACHE=1` sends all encoder state on every draw.
 
+**Key names** (`runtime/keynames.m`, shared by the 32-bit runtime and the 64-bit layer). C&C 3's tooltips print a
+button's hotkey ("Repair (R)") from DirectInput's `GetObjectInfo` on the keyboard (by scan code); DAISY refused it, so the
+brackets stayed empty. It now answers with the key's name: letters and punctuation as the Mac's current keyboard layout
+prints them, other keys with Windows' names (Esc, F1, Space, Num 7...). The structure is filled as 8-bit text (A, 292 or
+316 bytes) or 16-bit text (W, 552 or 576 bytes) by the size the program passes: C&C 3's build grid asks for W, and 8-bit
+"F1" read as 16-bit text showed as a Hangul letter. `DIPROP_KEYNAME`, `GetKeyNameText`, `ToAscii`/`ToUnicode` (Ex),
+`VkKeyScan` (A/W/Ex), `MapVirtualKey` (W/Ex) and `GetKeyboardLayoutName` exist in both runtimes on the same code (the 64-bit
+`GetKeyNameTextA` called a `GetKeyNameTextW` that did not exist; `ToAscii` was a stub). Test: `bash tests/keys/run.sh`.
+
 **Anti-aliasing and upscaling at present** (`runtime/d3d9_post.m`, `present` in `d3d9_device.m`). Anti-aliasing
 is on by default for every game, and a game's own option works: `CheckDeviceMultiSampleType` offers NONMASKABLE
 (quality 0-3), 2x and 4x; FXAA is off only for a game that checked for them and then chose none. A device gets FXAA (FXAA 3.11 quality, DAISY's own Metal shader) on the finished frame; every surface stays
