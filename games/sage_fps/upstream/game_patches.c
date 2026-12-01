@@ -10,6 +10,21 @@
  * description selected during installation. Everything else stays local to
  * the installer below.
  */
+#ifdef SAGE_DAISY
+/* SAGE_DAISY: the code edits are baked into the exe, so these hooks run from the start of the process. Until the
+   install below succeeds they run in retail-30 mode: the baked layout, a 30 fps config and the retail operand values,
+   with which every hook reproduces the stock behaviour. Values come from i686/daisy_glue.c (baked_layout.h). */
+#include "baked_layout.h"
+extern const GameLayout g_sage_baked_layout;
+extern const Config g_sage_retail_config;
+static const GameLayout *g_game = &g_sage_baked_layout;
+static const Config *g_config = &g_sage_retail_config;
+static BOOL g_installed;
+static float g_visual_client_step = SAGE_RETAIL_VISUAL_STEP;
+static float g_client_frames_per_millisecond = SAGE_RETAIL_FRAMES_PER_MS;
+static float g_camera_scroll_scale = 1.0f;
+static float g_camera_shake_decay = SAGE_RETAIL_SHAKE_DECAY;
+#else
 static const GameLayout *g_game;
 static const Config *g_config;
 static BOOL g_installed;
@@ -18,6 +33,7 @@ static float g_visual_client_step;
 static float g_client_frames_per_millisecond;
 static float g_camera_scroll_scale;
 static float g_camera_shake_decay;
+#endif
 static u32 g_retail_visual_fps = 30u;
 /* Fractional-rate state is reset whenever a game session starts. */
 static u32 g_particle_update_accumulator;
@@ -59,10 +75,17 @@ typedef struct ZoomStep {
 
 static W3DViewScrollByFn g_original_scroll_by;
 static AudioUpdateFn g_original_audio_update;
+#ifdef SAGE_DAISY
+static KeyboardPollFn g_original_keyboard_poll = (KeyboardPollFn)(SAGE_IMAGE_BASE + SAGE_KEYBOARD_POLL_TARGET);
+static KeyboardCheckRepeatFn g_original_keyboard_check_repeat = (KeyboardCheckRepeatFn)(SAGE_IMAGE_BASE + SAGE_KEYBOARD_REPEAT_TARGET);
+static ZoomStep g_zoom_in_step = { 0.96f, -1.0f };
+static ZoomStep g_zoom_out_step = { 1.05f, 1.0f };
+#else
 static KeyboardPollFn g_original_keyboard_poll;
 static KeyboardCheckRepeatFn g_original_keyboard_check_repeat;
 static ZoomStep g_zoom_in_step;
 static ZoomStep g_zoom_out_step;
+#endif
 
 typedef struct PatchInstaller {
     /* A mismatch poisons the remaining install; the caller rolls back once. */
@@ -184,7 +207,11 @@ static void THISCALL update_phase_interpolation(void *engine_pointer) {
     u32 client_slot = (ratio * phase + LOGIC_PHASE_COUNT - 1u) / LOGIC_PHASE_COUNT;
     float interpolation;
 
+#ifdef SAGE_DAISY
+    if (ratio == 2u || ratio == 3u || ratio == 6u) {   /* SAGE_DAISY: ratio 2 is the retail 30 fps of retail-30 mode */
+#else
     if (ratio == 3u || ratio == 6u) {
+#endif
         /* Preserve bit-for-formula stock behavior for the already-valid ratios. */
         interpolation = (float)phase / (float)LOGIC_PHASE_COUNT;
     } else {
@@ -453,6 +480,9 @@ static void patch_bytes(PatchInstaller *installer, const char *name, u32 rva,
                         const void *expected, const void *replacement, size_t size) {
     void *destination = game_address(g_game, rva);
     if (!installer->ok) return;
+#ifdef SAGE_DAISY
+    if (memcmp(destination, replacement, size) == 0) return;   /* baked at build time (sage_fps.py bake) */
+#endif
     if (memcmp(destination, expected, size) != 0) {
         log_mismatch(name, rva, expected, size);
         installer->ok = FALSE;
@@ -491,6 +521,9 @@ static void patch_branch(PatchInstaller *installer, const char *name,
     u8 *instruction = game_address(g_game, site->instruction);
 
     if (!installer->ok) return;
+#ifdef SAGE_DAISY
+    if (memcmp(instruction, replacement, replacement_size) == 0) return;   /* baked at build time */
+#endif
     /* Validate both the opcode and decoded original destination. */
     if (instruction[0] == opcode) {
         memcpy(&displacement, instruction + 1u, sizeof(displacement));
@@ -915,8 +948,23 @@ static void install_frame_limiter(PatchInstaller *installer) {
                 interval_expected, interval_patch, sizeof(interval_patch));
 }
 
+#ifdef SAGE_DAISY
+/* Never runs: direct calls to every hook, so DAISY's converter finds the ones reached only through pointers written
+   at run time (vtable slots) as code. */
+volatile int g_sage_never;
+void sage_discovery_anchor(void) {
+    scroll_by_at_retail_speed(0, 0); held_zoom_in_at_retail_speed(0, 0, 0, 0, 0); held_zoom_out_at_retail_speed(0, 0, 0, 0, 0);
+    get_phase_batch_limit(0, 1); update_phase_interpolation(0); is_client_slice_end(0); advance_w3d_time(0);
+    get_retail_visual_frame(0); update_particles_at_retail_rate(0); get_retail_limiter_interval(0);
+    update_audio_at_retail_rate(0); poll_keyboard_at_retail_rate(0); check_keyboard_repeat_at_retail_rate(0);
+}
+#endif
+
 BOOL game_patches_install(const GameLayout *game, const Config *config) {
     PatchInstaller installer;
+#ifdef SAGE_DAISY
+    if (g_sage_never) sage_discovery_anchor();
+#endif
 
     /* Bootstrap and session hooks can both arrive; code bytes are patched once. */
     if (g_installed) return TRUE;
@@ -953,6 +1001,14 @@ BOOL game_patches_install(const GameLayout *game, const Config *config) {
 rollback:
     log_line("ERROR: patch installation failed; rolling back static patches");
     patch_transaction_rollback(&installer.transaction);
+#ifdef SAGE_DAISY
+    /* the baked code stays: return its hooks to retail-30 mode, so the game runs as stock */
+    g_config = &g_sage_retail_config;
+    select_camera_rate_constants(30u);
+    g_visual_client_step = SAGE_RETAIL_VISUAL_STEP;
+    g_client_frames_per_millisecond = SAGE_RETAIL_FRAMES_PER_MS;
+    g_camera_shake_decay = SAGE_RETAIL_SHAKE_DECAY;
+#endif
     return FALSE;
 }
 

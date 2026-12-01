@@ -22,6 +22,24 @@ typedef int(THISCALL *RuntimeConfigThiscallFn)(void *original_this);
 typedef int (*RuntimeConfigNoArgFn)(void);
 typedef int (*StartSessionTailFn)(void);
 
+#ifdef SAGE_DAISY
+/* SAGE_DAISY: no DLL, ini or log file. The layout and the target rate were fixed when the exe was baked
+   (baked_layout.h); the bootstrap calls are part of the exe. Logging goes to OutputDebugStringA (PE2_TRACE). */
+#include "baked_layout.h"
+static Runtime g_runtime = { .game = SAGE_BAKED_LAYOUT, .config = { TRUE, TRUE, SAGE_TARGET_FPS, TRUE },
+                             .bootstrap_status = BOOTSTRAP_INSTALLED };
+static BOOL initialize_runtime_files(Runtime *runtime) {
+    static BOOL said;
+    if (!said) {
+        said = TRUE;
+        log_line("fps_patch bootstrap (baked by DAISY)");
+        log_text("Resolved target: ");
+        log_line(runtime->game.target_name);
+        log_u32("target_fps=", runtime->config.target_fps);
+    }
+    return !runtime->disabled;
+}
+#else
 /* One owner for configuration, resolved addresses, and lifecycle state. */
 static Runtime g_runtime;
 static INIT_ONCE g_file_init_once = INIT_ONCE_STATIC_INIT;
@@ -84,6 +102,8 @@ static BOOL initialize_runtime_files(Runtime *runtime) {
     }
     return !runtime->disabled;
 }
+
+#endif /* SAGE_DAISY */
 
 static BOOL apply_fixed_rate(Runtime *runtime) {
     const TimingLayout *timing = &runtime->game.timing;
@@ -167,6 +187,7 @@ static void apply_from_game_hook(Runtime *runtime, const char *source) {
     }
 }
 
+#ifndef SAGE_DAISY
 static BOOL install_bootstrap_hooks(Runtime *runtime) {
     const BootstrapLayout *bootstrap = &runtime->game.bootstrap;
     const void *runtime_hook;
@@ -230,6 +251,8 @@ void runtime_proxy_checkpoint(void) {
         log_line("dinput8 proxy forwarding initialized");
     }
 }
+
+#endif /* SAGE_DAISY */
 
 int THISCALL runtime_config_thiscall_hook(void *original_this) {
     RuntimeConfigThiscallFn original = (RuntimeConfigThiscallFn)game_address(
