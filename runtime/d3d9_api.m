@@ -38,9 +38,10 @@ COM(IDirect3D9, GetAdapterIdentifier, 4) {
     v[2] = 0x10de; v[3] = 0x0191; v[4] = 0; v[5] = 0xa2;
     return D3D_OK;
 }
+#include "modes.h"
 static const uint32_t MODES[][2] = {{640,480},{800,600},{1024,768},{1152,864},{1280,720},{1280,768},{1280,800},{1280,960},
                                     {1280,1024},{1360,768},{1440,900},{1600,900},{1600,1200},{1680,1050},{1920,1080}};
-/* Modes offered to the program: the list above, every resolution the Mac's main display has (its own mode list, in
+/* PE2_ALL_MODES=1: the long list. Modes offered to the program: the list above, every resolution the Mac's main display has (its own mode list, in
    pixels and in points), its current size, and common large resolutions up to its pixel size. C&C 3 checks the
    resolution in its settings against this list and, for one it does not find, falls back to a degraded rendering path
    in which units and buildings are not drawn: with only the sizes up to 1920x1080 and the display's current one listed,
@@ -52,6 +53,18 @@ static const uint32_t BIG[][2] = {{1920,1200},{2048,1152},{2048,1280},{2304,1440
                                    {3840,2400},{4096,2304},{4480,2520},{5120,2160},{5120,2880},{6016,3384}};
 static void modes_init(void) {
     if (g_nmodes) return;
+    if (!getenv("PE2_ALL_MODES")) {     /* full, half and third of the screen's real pixels (modes.h) */
+        CGDisplayModeRef cm = CGDisplayCopyDisplayMode(CGMainDisplayID());
+        uint32_t pw = cm ? (uint32_t)CGDisplayModeGetPixelWidth(cm) : 0, ph = cm ? (uint32_t)CGDisplayModeGetPixelHeight(cm) : 0;
+        if (cm) CGDisplayModeRelease(cm);
+        if (!pw || !ph) { CGRect b = CGDisplayBounds(CGMainDisplayID()); pw = (uint32_t)b.size.width; ph = (uint32_t)b.size.height; }
+        uint32_t m[3][2]; g_nmodes = pe2_screen_modes(pw, ph, m);
+        for (uint32_t i = 0; i < g_nmodes; i++) { g_modes[i][0] = m[i][0]; g_modes[i][1] = m[i][1]; }
+        if (g_nmodes) {
+            if (getenv("PE2_TRACE")) { fprintf(stderr, "d3d: %u display modes offered:", g_nmodes); for (uint32_t i = 0; i < g_nmodes; i++) fprintf(stderr, " %ux%u", g_modes[i][0], g_modes[i][1]); fprintf(stderr, "\n"); }
+            return;
+        }
+    }
     CGDirectDisplayID dpy = CGMainDisplayID(); CGRect b = CGDisplayBounds(dpy);
     uint32_t pw = (uint32_t)b.size.width, ph = (uint32_t)b.size.height;
     uint32_t all[1024][2], n = 0;

@@ -254,6 +254,12 @@ all registers. About 60% fewer constants per draw than sending all. `shader_info
 Diagnostics: `PE2_CONST_POISON=1` fills every register past the count with NaN, so a shader reading past it shows on
 any Mac; `PE2_NO_STATE_CACHE=1` sends all encoder state on every draw.
 
+**Three resolutions** (`runtime/modes.h`). The game's own resolution menu offers only the screen's real pixel size, half
+and a third of it (each at least 640x480): every size in that menu is one the game draws properly, below full size
+upscaled with MetalFX. A size outside the list gave transparent units (or a black screen far off it). Tested at the
+menu on this Mac: every listed size from 640x480 to 1920x1200, and full and half. `PE2_ALL_MODES=1` gives the long list
+for a program that needs another size. Test: `bash tests/modes/run.sh`.
+
 **Key names** (`runtime/keynames.m`, shared by the 32-bit runtime and the 64-bit layer). C&C 3's tooltips print a
 button's hotkey ("Repair (R)") from DirectInput's `GetObjectInfo` on the keyboard (by scan code); DAISY refused it, so the
 brackets stayed empty. It now answers with the key's name: letters and punctuation as the Mac's current keyboard layout
