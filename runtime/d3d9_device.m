@@ -394,12 +394,12 @@ static void make_backbuffer(device *d) {
 static int aa_wanted(device *d) {
     const char *e = getenv("PE2_AA");
     if (e) return !strcmp(e, "fxaa");
-    (void)d; return 0;
+    return d->pp[4] >= 1;   /* D3DPRESENT_PARAMETERS.MultiSampleType: NONMASKABLE (1) or a sample count */
 }
 COM(IDirect3D9, CreateDevice, 7) {
     @autoreleasepool {
         uint32_t ppv[14]; gp ph = pp_in(ppv, P(a[5])); uint32_t *pp = ppv;
-        fprintf(stderr, "d3d: CreateDevice %ux%u fmt %u windowed %u depth %u/%u\n", pp[0], pp[1], pp[2], pp[8], pp[9], pp[10]);
+        fprintf(stderr, "d3d: CreateDevice %ux%u fmt %u windowed %u depth %u/%u ms %u/%u\n", pp[0], pp[1], pp[2], pp[8], pp[9], pp[10], pp[4], pp[5]);
         device *d = calloc(1, sizeof *d); g_dev = d;
         d->dev = MTLCreateSystemDefaultDevice(); d->q = [d->dev newCommandQueue];
         memcpy(d->pp, pp, 56); d->hwnd = ph ? ph : a[3];
@@ -616,7 +616,7 @@ COM(IDirect3DDevice9, Reset, 2) {
     @autoreleasepool { DEV; uint32_t ppv[14]; pp_in(ppv, P(a[1])); uint32_t *pp = ppv;
     if (dev_state(d) == D3DERR_DEVICELOST) return D3DERR_DEVICELOST;   /* still in the background: Windows refuses too */
     g_lost = 0;
-    fprintf(stderr, "d3d: Reset %ux%u fmt %u windowed %u\n", pp[0], pp[1], pp[2], pp[8]);
+    fprintf(stderr, "d3d: Reset %ux%u fmt %u windowed %u ms %u/%u\n", pp[0], pp[1], pp[2], pp[8], pp[4], pp[5]);
 #ifndef DAISY_W64
     if (getenv("PE2_TRACE_BURST")) pe2_trace_burst = atoi(getenv("PE2_TRACE_BURST"));
 #endif
@@ -636,8 +636,8 @@ static uint32_t out_obj(gp pp, res *r) { if (!r) return D3DERR_INVALIDCALL; PUTO
 COM(IDirect3DDevice9, CreateTexture, 9) { @autoreleasepool { DEV; TR("d3d: CreateTexture %ux%u lv %u usage %#x fmt %#x pool %u\n", a[1], a[2], a[3], a[4], a[5], a[6]); return out_obj(a[7], tex_create(d, K_TEX, a[1], a[2], 1, a[3], a[4], a[5], a[6])); } }
 COM(IDirect3DDevice9, CreateVolumeTexture, 10) { @autoreleasepool { DEV; return out_obj(a[8], tex_create(d, K_VOL, a[1], a[2], a[3], a[4], a[5], a[6], a[7])); } }
 COM(IDirect3DDevice9, CreateCubeTexture, 8) { @autoreleasepool { DEV; return out_obj(a[6], tex_create(d, K_CUBE, a[1], a[1], 1, a[2], a[3], a[4], a[5])); } }
-COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1)); } }
-COM(IDirect3DDevice9, CreateDepthStencilSurface, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 2)); } }
+COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; if (a[4] && getenv("PE2_TRACE")) { static int n; if (n++ < 3) fprintf(stderr, "d3d: CreateRenderTarget %ux%u ms %u (made single-sample)\n", a[1], a[2], a[4]); } return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1)); } }
+COM(IDirect3DDevice9, CreateDepthStencilSurface, 9) { @autoreleasepool { DEV; if (a[4] && getenv("PE2_TRACE")) { static int n; if (n++ < 3) fprintf(stderr, "d3d: CreateDepthStencilSurface %ux%u ms %u (made single-sample)\n", a[1], a[2], a[4]); } return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 2)); } }
 COM(IDirect3DDevice9, CreateOffscreenPlainSurface, 7) { @autoreleasepool { DEV; return out_obj(a[5], surf_create(d, a[1], a[2], a[3], 0)); } }
 static res *buf_create(device *d, int kind, uint32_t len, uint32_t usage, uint32_t fmt_or_fvf, uint32_t pool) {
     res *b = res_new(kind);
