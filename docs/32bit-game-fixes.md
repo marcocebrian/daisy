@@ -275,6 +275,16 @@ common sizes up to 1920x1080 and the common large ones (2560x1440 ... 5120x2880)
 system; at an exact multiple (1920x1080 on a 4K screen) the pixels are doubled as they are, so C&C 3's fixed-size text
 stays crisp, otherwise smoothed. `PE2_SCALE=sharp|smooth` forces one.
 
+**Anti-aliasing and upscaling at present** (`runtime/d3d9_post.m`, `present` in `d3d9_device.m`). A game's
+anti-aliasing option now works: `CheckDeviceMultiSampleType` offers NONMASKABLE (quality 0-3), 2x and 4x, and a device
+asking for any of them gets FXAA (FXAA 3.11 quality, DAISY's own Metal shader) on the finished frame; every surface stays
+single-sample. C&C 3 asks for NONMASKABLE: `AntiAliasingLOD` N in Options.ini is quality N-1, 0 is off. A frame smaller
+than the screen at a ratio other than an exact multiple is upscaled with MetalFX to the screen's real pixels (exact
+multiples stay pixel-doubled). Converted apps are now marked high-resolution capable: before, the game's window had a
+1x backing store, so a 3456x2234 frame on a Retina MacBook Pro was shrunk to 1728x1117 and stretched back by the system.
+`PE2_AA=fxaa|off` and `PE2_SCALE=sharp|smooth|metalfx` override; `PE2_SHOT_FINAL=1` saves the picture as shown.
+Test: `bash tests/post/run.sh` (runs under Metal validation).
+
 **Anisotropic filtering** (`d3d9_draw.m` `sampler`). Like a driver's control panel, mipmapped textures filtered linearly
 are sampled with 16x anisotropy (`PE2_ANISO=<n>`, 0 = only what the game asks for): ground seen at an angle stays sharp.
 Textures without mipmaps (interface, text) and point-filtered ones keep the game's settings.
