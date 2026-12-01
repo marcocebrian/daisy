@@ -151,6 +151,7 @@ int d3d_post_encode(d3d_post *p, id<MTLCommandBuffer> cb, id<MTLTexture> src, id
     id<MTLTexture> in = src;
     if (aa) { id<MTLTexture> o = scale ? p->mid : dst; draw(p, cb, p->fxaa, src, o); in = o; }
     if (!scale) return 1;
+    if (p->scaler && in.pixelFormat != MTLPixelFormatBGRA8Unorm) { draw(p, cb, p->copy, in, p->mid); in = p->mid; }   /* MetalFX takes only the format it was made for */
     if (p->scaler) {
         if (@available(macOS 13.0, *)) {
             p->scaler.colorTexture = in; p->scaler.outputTexture = p->up;

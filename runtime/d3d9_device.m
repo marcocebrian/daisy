@@ -383,11 +383,18 @@ static void make_backbuffer(device *d) {
     d->bb = surf_create(d, w, h, f, 1);
     d->ds_auto = d->pp[9] ? surf_create(d, w, h, d->pp[10], 2) : 0;
     d->rt[0] = d->bb; d->ds = d->ds_auto;
-    d->layer.drawableSize = CGSizeMake(w, h); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now */
+    d->layer.drawableSize = CGSizeMake(w, h); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now;
+                                                                        present() enlarges it to the screen's pixels for MetalFX */
     extern void pe2_set_mode(gp, int, int);
     if (!d->pp[8]) pe2_set_mode(d->hwnd, w, h);      /* exclusive fullscreen: the display is now this mode */
     else pe2_set_mode(d->hwnd, 0, 0);               /* windowed (again, after a Reset)  */
     set_default_viewport(d);
+}
+/* FXAA at present: PE2_AA=fxaa or off decides; without it, on when the game asks for multisampling */
+static int aa_wanted(device *d) {
+    const char *e = getenv("PE2_AA");
+    if (e) return !strcmp(e, "fxaa");
+    (void)d; return 0;
 }
 COM(IDirect3D9, CreateDevice, 7) {
     @autoreleasepool {
@@ -406,6 +413,8 @@ COM(IDirect3D9, CreateDevice, 7) {
         d->samplers = [NSMutableDictionary new]; d->fvfdecls = [NSMutableDictionary new];
         for (int i = 0; i < 3; i++) d->ring[i] = [d->dev newBufferWithLength:32u << 20 options:MTLResourceStorageModeShared];
         d3d_warm_pipelines(d);
+        d->post = d3d_post_new(d->dev);
+        d->aa = aa_wanted(d);
         cmd_begin(d);
         make_backbuffer(d);
         state_defaults(d);
@@ -491,11 +500,13 @@ static int g_frames; static double g_t0;
    This is the frame the game rendered, not a photo of the screen. */
 #import <ImageIO/ImageIO.h>
 #import <CoreServices/CoreServices.h>
-static void dump_frame(device *d, uint64_t n) {
-    res *bt = d->bb->parent; uint32_t w = bt->w, h = bt->h;
+/* PE2_SHOT_FINAL=1: the picture as shown (after FXAA and upscaling, d3d9_post.m) instead of the back buffer */
+static int g_shot_final_due;
+static void dump_tex(device *d, id<MTLTexture> tex, uint64_t n) {
+    uint32_t w = (uint32_t)tex.width, h = (uint32_t)tex.height;
     id<MTLBuffer> b = [d->dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
-    [be copyFromTexture:bt->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+    [be copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
                toBuffer:b destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
     [be endEncoding];
     cmd_commit(d, 1); cmd_begin(d);
@@ -508,6 +519,10 @@ static void dump_frame(device *d, uint64_t n) {
     CGImageDestinationAddImage(dst, img, 0); CGImageDestinationFinalize(dst);
     CFRelease(dst); CFRelease(url); CGImageRelease(img); CGContextRelease(ctx); CGColorSpaceRelease(cs); [b release];
     fprintf(stderr, "d3d: wrote %s\n", path);
+}
+static void dump_frame(device *d, uint64_t n) {
+    if (getenv("PE2_SHOT_FINAL")) { g_shot_final_due = 1; return; }
+    dump_tex(d, d->bb->parent->tex, n);
 }
 static uint64_t g_total_frames;
 uint64_t pe2_drawlog_until;   /* frames below this are logged draw by draw (PE2_DRAWLOG_TRIGGER) */
@@ -524,27 +539,43 @@ static uint32_t present(device *d) {
           if (trig && !access(trig, F_OK)) { unlink(trig); pe2_drawlog_until = g_total_frames + (getenv("PE2_DRAWLOG_FRAMES") ? atoi(getenv("PE2_DRAWLOG_FRAMES")) : 60); fprintf(stderr, "d3d: drawlog frames %llu..%llu\n", g_total_frames, pe2_drawlog_until); }
           if (g_total_frames < pe2_drawlog_until) { fprintf(stderr, "d3d: frame %llu\n", g_total_frames); if (getenv("PE2_SHOT_DIR") && g_total_frames % 3 == 0) dump_frame(d, g_total_frames); } }
         if (getenv("PE2_SHOT_DIR")) { int every = getenv("PE2_SHOT_EVERY") ? atoi(getenv("PE2_SHOT_EVERY")) : 300; if (every > 0 && g_total_frames % every == 0) dump_frame(d, g_total_frames); }
-        /* A frame smaller than the screen is scaled up by the system. At an exact multiple (1920x1080 on a 4K
-           display, 1:2) the pixels are doubled as they are, so the picture and the game's fixed-size text stay sharp; at
-           any other ratio it is smoothed. Checked about once a second (the window may move to another display).
-           PE2_SCALE=smooth or sharp forces one. */
+        /* A frame smaller than the screen is scaled up. At an exact multiple (1920x1080 on a 4K display, 1:2) the
+           system doubles the pixels as they are, so the picture and the game's fixed-size text stay sharp. At any
+           other ratio the frame is upscaled to the screen's own pixels with MetalFX (d3d9_post.m), or smoothed by the
+           system where MetalFX is missing. Checked about once a second (the window may move to another display).
+           PE2_SCALE=sharp, smooth or metalfx forces one. */
         if (g_total_frames % 60 == 1) {
             CAMetalLayer *ly = d->layer; uint32_t fw = d->bb->parent->w, fh = d->bb->parent->h;
+            int mfx = d3d_post_metalfx_ok(d->post), aa = d->aa;
             dispatch_async(dispatch_get_main_queue(), ^{
-                static int force = -1; if (force < 0) { const char *e = getenv("PE2_SCALE"); force = !e ? 0 : !strcmp(e, "sharp") ? 1 : !strcmp(e, "smooth") ? 2 : 0; }
-                double px = ly.bounds.size.width * ly.contentsScale, py = ly.bounds.size.height * ly.contentsScale;
+                static int force = -1; if (force < 0) { const char *e = getenv("PE2_SCALE"); force = !e ? 0 : !strcmp(e, "sharp") ? 1 : !strcmp(e, "smooth") ? 2 : !strcmp(e, "metalfx") ? 3 : 0; }
+                /* the screen's real pixels: the layer keeps contentsScale 1 (user32.m), so its bounds are points and the
+                   window's backing scale (2 on Retina) gives the pixels */
+                id dl = ly.delegate; double sc = [dl isKindOfClass:[NSView class]] && ((NSView *)dl).window ? ((NSView *)dl).window.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor;
+                double px = ly.bounds.size.width * sc, py = ly.bounds.size.height * sc;
                 double r = fw && fh ? fmin(px / fw, py / fh) : 1;
-                int sharp = force ? force == 1 : (r >= 1.99 && fabs(r - round(r)) < 0.01);
-                NSString *want = sharp ? kCAFilterNearest : kCAFilterLinear;
-                if (![ly.magnificationFilter isEqualToString:want]) {
-                    [CATransaction begin]; [CATransaction setDisableActions:YES]; ly.magnificationFilter = want; [CATransaction commit];
-                    if (getenv("PE2_TRACE")) fprintf(stderr, "d3d: %ux%u on %.0fx%.0f pixels (x%.2f): %s scaling\n", fw, fh, px, py, r, sharp ? "sharp" : "smooth");
+                int mode = force ? force : r <= 1.01 ? 0 : (r >= 1.99 && fabs(r - round(r)) < 0.01) ? 1 : 3;   /* 0 none, 1 sharp, 2 smooth, 3 metalfx */
+                if (mode == 3 && !mfx) mode = 2;
+                if (mode == 3 && r <= 1.01) mode = 0;
+                CGSize want = mode == 3 ? CGSizeMake(round(fw * r), round(fh * r)) : CGSizeMake(fw, fh);
+                NSString *filt = mode == 1 ? kCAFilterNearest : kCAFilterLinear;
+                static int last_mode = -1, last_aa = -1;
+                if (!CGSizeEqualToSize(ly.drawableSize, want) || ![ly.magnificationFilter isEqualToString:filt]) {
+                    [CATransaction begin]; [CATransaction setDisableActions:YES]; ly.drawableSize = want; ly.magnificationFilter = filt; [CATransaction commit];
                 }
+                if ((mode != last_mode || aa != last_aa) && getenv("PE2_TRACE")) {
+                    static const char *nm[] = {"no", "sharp", "smooth", "metalfx"};
+                    fprintf(stderr, "d3d: %ux%u on %.0fx%.0f pixels (x%.2f): %s scaling, fxaa %s\n", fw, fh, px, py, r, nm[mode], aa ? "on" : "off");
+                }
+                last_mode = mode; last_aa = aa;
             });
         }
         if (pe2_present_surface && pe2_present_surface(d->layer, d->bb->parent->tex, d->cmd, 0)) goto shown;
         id<CAMetalDrawable> dr = [d->layer nextDrawable];
-        if (dr) {
+        if (dr && d3d_post_encode(d->post, d->cmd, d->bb->parent->tex, dr.texture, d->aa)) {
+            if (g_shot_final_due) { dump_tex(d, dr.texture, g_total_frames); g_shot_final_due = 0; }
+            [d->cmd presentDrawable:dr];
+        } else if (dr) {
             id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
             res *bt = d->bb->parent;
             uint32_t w = bt->w < dr.texture.width ? bt->w : (uint32_t)dr.texture.width, h = bt->h < dr.texture.height ? bt->h : (uint32_t)dr.texture.height;
@@ -552,6 +583,7 @@ static uint32_t present(device *d) {
             [be copyFromTexture:bt->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
                       toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
             [be endEncoding];
+            if (g_shot_final_due) { dump_tex(d, dr.texture, g_total_frames); g_shot_final_due = 0; }
             if (g_total_frames % 600 == 3 && getenv("PE2_LAYER_TRACE")) [dr addPresentedHandler:^(id<MTLDrawable> x) { fprintf(stderr, "d3d: drawable presented at %.3f (0 = never shown)\n", x.presentedTime); }];
             [d->cmd presentDrawable:dr];
         }
@@ -590,6 +622,7 @@ COM(IDirect3DDevice9, Reset, 2) {
 #endif
     cmd_commit(d, 1);
     memcpy(d->pp, pp, 56);
+    d->aa = aa_wanted(d);
     cmd_begin(d);
     for (int i = 1; i < 4; i++) d->rt[i] = 0;
     make_backbuffer(d);

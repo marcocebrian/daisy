@@ -221,7 +221,7 @@ if [ -d "$MA/Contents/MacOS" ]; then
         /usr/libexec/PlistBuddy -c "Delete :LSRequiresCarbon" "$B/$n.app/Contents/Info.plist" >/dev/null 2>&1
     else
         cp -R "$MA/Contents/Resources/." "$B/data/" 2>/dev/null
-        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/><key>NSLocalNetworkUsageDescription</key><string>%s</string></dict></plist>' "$n" "$n" "$n" "$LNET" > "$B/$n.app/Contents/Info.plist"
+        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><true/><key>NSLocalNetworkUsageDescription</key><string>%s</string></dict></plist>' "$n" "$n" "$n" "$LNET" > "$B/$n.app/Contents/Info.plist"
     fi
     echo "STAGE Finishing"; echo "PROGRESS 97"
     rm -rf "$B/o" "$B/thin" "$B"/lib[0-9]* "$B/build.log" "$W"; [ -d "$D/data" ] && cp -Rn "$D/data/." "$B/data/" 2>/dev/null   # files the user added to data are kept
@@ -299,7 +299,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     x=$(basename "$exe"); x=$(printf '%s' "${x%.*}" | tr 'A-Z' 'a-z')
     if [ -x "$B/o32/$x" ]; then
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$B/o32/$x" "$B/$n.app/Contents/MacOS/$n"
-        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/><key>NSLocalNetworkUsageDescription</key><string>%s</string></dict></plist>' "$n" "$n" "$n" "$LNET" > "$B/$n.app/Contents/Info.plist"
+        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><true/><key>NSLocalNetworkUsageDescription</key><string>%s</string></dict></plist>' "$n" "$n" "$n" "$LNET" > "$B/$n.app/Contents/Info.plist"
         mkdir -p "$B/$n.app/Contents/Resources"
     fi
     rm -rf "$B/o32"
