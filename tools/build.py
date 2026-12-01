@@ -115,6 +115,20 @@ def gui_mode(paths):
     if len(lack) >= 8: return True, f'{len(lack)} window or drawing functions the game runtime lacks'
     return False, (f'game runtime ({len(lack)} lacking: ' + ' '.join(lack) + ')') if lack else 'game runtime'
 
+def sage_fps_exe(path, outdir):
+    """C&C 3 Tiberium Wars and Kane's Wrath (SAGE engine): the FPS patch in games/sage_fps (60 fps drawing, game logic
+    unchanged) is baked into a copy of the exe in the build folder, and that copy is converted. Any other program, or
+    DAISY_SAGE_FPS=off, keeps its own file. DAISY_SAGE_FPS=45|60|75|90 picks the rate (60)."""
+    want = os.environ.get('DAISY_SAGE_FPS', '60')
+    tool = os.path.join(HERE, 'games', 'sage_fps', 'sage_fps.py')
+    if want == 'off' or not os.path.exists(tool): return path
+    out = os.path.join(outdir, 'sage_fps', os.path.basename(path))
+    r = subprocess.run([sys.executable, '-I', '-B', tool, 'bake', path, out, '--fps', want], capture_output=True, text=True)
+    if r.returncode == 0: print(r.stdout.strip()); return out
+    if r.returncode != 2: print('sage_fps: not applied, the game keeps 30 fps:', (r.stderr or r.stdout).strip()[-600:])
+    return path
+
+
 def main():
     plugin = '--plugin' in sys.argv
     rest, args, datadir = [a for a in sys.argv[4:] if a != '--plugin'], [], None
@@ -131,6 +145,7 @@ def main():
     jobs, regs, base = [], [], 0x01000000
     for name in [exe] + dlls:
         path = find(gamedir, name)
+        if name == exe and not plugin: path = sage_fps_exe(path, outdir)
         import struct
         b = open(path, 'rb').read(4096); pe = struct.unpack_from('<I', b, 0x3c)[0]
         size = struct.unpack_from('<I', b, pe + 24 + 56)[0]
