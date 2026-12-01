@@ -115,18 +115,37 @@ def gui_mode(paths):
     if len(lack) >= 8: return True, f'{len(lack)} window or drawing functions the game runtime lacks'
     return False, (f'game runtime ({len(lack)} lacking: ' + ' '.join(lack) + ')') if lack else 'game runtime'
 
-def sage_fps_exe(path, outdir):
+def sage_fps_exe(path, gamedir, datadir):
     """C&C 3 Tiberium Wars and Kane's Wrath (SAGE engine): the FPS patch in games/sage_fps (60 fps drawing, game logic
-    unchanged) is baked into a copy of the exe in the build folder, and that copy is converted. Any other program, or
-    DAISY_SAGE_FPS=off, keeps its own file. DAISY_SAGE_FPS=45|60|75|90 picks the rate (60)."""
+    unchanged) is baked into the exe. The loader builds the game's image from the exe in its folder when the game runs,
+    so the baked exe must be that file: with --data it goes into the app's copy (the folder built from is left alone);
+    without, the folder is DAISY's own copy and its exe is replaced, the original kept beside it as <exe>.orig (the
+    input of later builds). Returns the file to rewrite. Any other program is left alone. DAISY_SAGE_FPS=off restores
+    the original; 45|60|75|90 picks the rate (60)."""
+    import shutil
     want = os.environ.get('DAISY_SAGE_FPS', '60')
     tool = os.path.join(HERE, 'games', 'sage_fps', 'sage_fps.py')
-    if want == 'off' or not os.path.exists(tool): return path
-    out = os.path.join(outdir, 'sage_fps', os.path.basename(path))
-    r = subprocess.run([sys.executable, '-I', '-B', tool, 'bake', path, out, '--fps', want], capture_output=True, text=True)
-    if r.returncode == 0: print(r.stdout.strip()); return out
-    if r.returncode != 2: print('sage_fps: not applied, the game keeps 30 fps:', (r.stderr or r.stdout).strip()[-600:])
-    return path
+    target = os.path.join(datadir, os.path.relpath(path, gamedir)) if datadir else path
+    orig = path + '.orig' if os.path.exists(path + '.orig') else None   # a folder DAISY baked before: start from the original
+    if want == 'off' or not os.path.exists(tool):
+        if datadir: shutil.copy2(orig or path, target)
+        elif orig: os.replace(orig, path)
+        return target
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    out = os.path.join(os.path.dirname(target), '.sage_fps.tmp')
+    r = subprocess.run([sys.executable, '-I', '-B', tool, 'bake', orig or path, out, '--fps', want], capture_output=True, text=True)
+    if r.returncode:
+        if r.returncode != 2: print('sage_fps: not applied, the game keeps 30 fps:', (r.stderr or r.stdout).strip()[-600:])
+        if datadir and orig: shutil.copy2(orig, target)
+        elif orig: os.replace(orig, path)         # no longer bakes: the original comes back
+        if os.path.exists(out): os.remove(out)
+        return target
+    print(r.stdout.strip())
+    if os.path.exists(target) and open(target, 'rb').read() == open(out, 'rb').read():
+        os.remove(out); return target            # unchanged: keep its time (the rewrite is cached by it)
+    if not datadir and not orig: shutil.copy2(path, path + '.orig')
+    os.replace(out, target)
+    return target
 
 
 def main():
@@ -145,7 +164,7 @@ def main():
     jobs, regs, base = [], [], 0x01000000
     for name in [exe] + dlls:
         path = find(gamedir, name)
-        if name == exe and not plugin: path = sage_fps_exe(path, outdir)
+        if name == exe and not plugin: path = sage_fps_exe(path, gamedir, datadir)
         import struct
         b = open(path, 'rb').read(4096); pe = struct.unpack_from('<I', b, 0x3c)[0]
         size = struct.unpack_from('<I', b, pe + 24 + 56)[0]

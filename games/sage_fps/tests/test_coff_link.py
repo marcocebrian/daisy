@@ -39,7 +39,7 @@ class CoffLink(unittest.TestCase):
 
 if __name__ == '__main__': unittest.main()
 
-KW = os.environ.get('SAGE_KW_DAT', os.path.expanduser('~/Library/Application Support/DAISY/Games/KW/data/RetailExe/1.2/cnc3ep1.dat'))
+from tests.gamefiles import KW
 HOOKS = ['runtime_config_thiscall_hook', 'runtime_config_noarg_hook', 'start_session_tail_hook',
          'poll_keyboard_at_retail_rate', 'check_keyboard_repeat_at_retail_rate', 'update_particles_at_retail_rate',
          'get_retail_visual_frame', 'get_phase_batch_limit', 'update_phase_interpolation', 'is_client_slice_end',

@@ -959,6 +959,7 @@ __attribute__((noinline)) void sage_discovery_anchor(void) {
     SAGE_CALL(advance_w3d_time); SAGE_CALL(get_retail_visual_frame); SAGE_CALL(update_particles_at_retail_rate);
     SAGE_CALL(get_retail_limiter_interval); SAGE_CALL(update_audio_at_retail_rate); SAGE_CALL(poll_keyboard_at_retail_rate);
     SAGE_CALL(check_keyboard_repeat_at_retail_rate);
+    { extern void sage_original_anchor(void); SAGE_CALL(sage_original_anchor); }
 }
 #endif
 
