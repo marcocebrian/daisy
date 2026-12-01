@@ -51,6 +51,14 @@ int main(void) {
         { int ok = 1; uint32_t sz[3][2] = {{64, 96}, {80, 120}, {64, 64}};
           for (int i = 0; i < 3; i++) { id<MTLTexture> s = tex(sz[i][0], sz[i][0], 0), d = tex(sz[i][1], sz[i][1], 0); ok &= run(p, s, d, 1); }
           check("post_resize_sequence", ok); }
+        /* post_other_format_upscales: a 16-bit back buffer (R5G6B5) is upscaled without FXAA */
+        { MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatB5G6R5Unorm width:32 height:32 mipmapped:NO];
+          td.usage = MTLTextureUsageShaderRead; td.storageMode = MTLStorageModeShared;
+          id<MTLTexture> s = [dev newTextureWithDescriptor:td]; uint16_t px[32 * 32]; for (int i = 0; i < 32 * 32; i++) px[i] = 0x07E0;   /* green */
+          [s replaceRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0 withBytes:px bytesPerRow:64];
+          id<MTLTexture> d = tex(48, 48, 0); int ok = run(p, s, d, 0); uint8_t *r = readback(d);
+          for (int i = 0; i < 48 * 48 && ok; i++) if (r[i * 4 + 1] < 250 || r[i * 4] > 5 || r[i * 4 + 2] > 5) ok = 0;
+          check("post_other_format_upscales", ok); free(r); }
         check("post_metalfx_used", d3d_post_metalfx_ok(p) == 1);
     }
     return fails ? 1 : 0;

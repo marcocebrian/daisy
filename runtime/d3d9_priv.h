@@ -5,6 +5,7 @@
 #import <QuartzCore/CATransaction.h>
 #include "pe2.h"
 #include "d3d9_shader.h"
+#include "d3d9_post.h"
 #include <stdatomic.h>
 
 #define D3D_OK 0
@@ -105,6 +106,8 @@ typedef struct {
     uint64_t n_pass, n_break, n_preup, n_wait, n_pipe, n_warm_hit, n_slowframe; double t_wait, t_sem, t_pipe, t_up, t_draw, t_maxframe;
     uint32_t cgen;                            /* bumped whenever shader constants may change */
     enc_cache ec;        /* render passes, passes ended by an upload, uploads moved ahead (stats) */
+    d3d_post *post;      /* FXAA and upscaling at present (d3d9_post.m) */
+    int aa;              /* FXAA on: PE2_AA, or the game asked for multisampling */
 } device;
 static inline void gpu_use(device *d, res *t) { if (t) t->use_seq = d->submit; }
 extern device *g_dev;
