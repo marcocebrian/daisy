@@ -2,13 +2,16 @@
 """SAGE FPS patch for DAISY: CNCStuff/cnc3_fps_patch (upstream/), baked into a C&C 3 Tiberium Wars or Kane's Wrath exe
 before DAISY converts it. Only for these games; DAISY's engine is not involved.
 
-  sage_fps.py check <exe>             print the resolved layout (JSON); exit 2 if the exe is not a supported build
+  sage_fps.py check <exe>                       print the resolved layout (JSON); exit 2 if not a supported build
+  sage_fps.py bake <exe> <out> [--fps 60]       write the patched exe to <out> (only if it changed); the game's own
+                                                file is never touched. Exit 0 baked, 2 not a supported game, 1 error.
+DAISY's tools/build.py runs `bake` on every program it converts (DAISY_SAGE_FPS=off|45|60|75|90, default 60).
 """
 import json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BUILD = os.path.join(HERE, '.build')
+BUILD = os.environ.get('SAGE_FPS_CACHE', os.path.expanduser('~/Library/Caches/DAISY/sage_fps'))   # not beside the code: the kit may sit inside the signed DAISY.app
 
 
 class Unsupported(Exception):
@@ -109,11 +112,38 @@ def build_hooks(pe, layout, fps):
     return coff_link.link(objs, base + crva, base + drva, {}), crva, drva
 
 
+RATES = (45, 60, 75, 90)
+
+
+def bake(exe, fps=60):
+    """The exe's bytes with the FPS patch baked in, and a one-line summary. Raises Unsupported."""
+    import bake as B, pe_sections
+    if fps not in RATES: raise ValueError(f'--fps must be one of {RATES}')
+    pe = open(exe, 'rb').read()
+    layout = resolve(exe)
+    linked, crva, drva = build_hooks(pe, layout, fps)
+    edits = B.plan_edits(layout, pe, linked.symbols)
+    out, c2, d2 = pe_sections.add_sections(B.apply_edits(pe, edits), linked.code, linked.data, linked.bss_size)
+    assert (c2, d2) == (crva, drva)
+    base = pe_sections.image_base(pe)
+    return out, f'sage_fps: {layout["target_name"]}, {fps} fps, {len(edits)} code edits, hooks at {base + crva:#x}'
+
+
 def main(argv):
     if len(argv) >= 3 and argv[1] == 'check':
         try: print(json.dumps(resolve(argv[2]), indent=2))
         except Unsupported as e: print(e); return 2
         return 0
+    if len(argv) >= 4 and argv[1] == 'bake':
+        fps = int(argv[argv.index('--fps') + 1]) if '--fps' in argv else 60
+        try: data, summary = bake(argv[2], fps)
+        except Unsupported as e: print(e); return 2
+        except Exception as e: print(f'sage_fps: {e}', file=sys.stderr); return 1
+        out = argv[3]
+        if not (os.path.exists(out) and open(out, 'rb').read() == data):   # unchanged: keep its time (DAISY caches by it)
+            os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+            tmp = out + '.tmp'; open(tmp, 'wb').write(data); os.replace(tmp, out)
+        print(summary); return 0
     print(__doc__.strip()); return 1
 
 

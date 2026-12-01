@@ -4,7 +4,7 @@ set -e; H="$(cd "$(dirname "$0")/.." && pwd)"; O="${1:-$H/build}/DAISY.app"; rm 
 C="$O/Contents"; mkdir -p "$C/MacOS" "$C/Resources/kit/tests/d3d11"
 clang -arch x86_64 -arch arm64 -O2 -fobjc-arc -mmacosx-version-min=12.0 -ffile-prefix-map="$H"=. -framework Cocoa -framework WebKit "$H/app/main.m" -o "$C/MacOS/DAISY"
 cp "$H/app/convert.sh" "$H/app/ui.html" "$H/assets/daisy.icns" "$C/Resources/"
-rsync -aL --exclude __pycache__ --exclude '*.pyc' --exclude '.DS_Store' "$H/pe2mac" "$H/runtime" "$H/w64" "$H/m32" "$C/Resources/kit/"
+rsync -aL --exclude __pycache__ --exclude '*.pyc' --exclude '.DS_Store' --exclude .build --exclude 'sage_fps/tests' "$H/pe2mac" "$H/runtime" "$H/w64" "$H/m32" "$H/games" "$C/Resources/kit/"
 # only the tools a conversion uses (convert.sh and what they import); the developer's scripts stay in the repository
 mkdir -p "$C/Resources/kit/tools"
 for t in anticheat.py build.py build_dx11lib.py build_m32.py build_shaderlib.py daisy64.py dxone.py exeicon.py gsmerge.py inno.py intake.py known.json sendlogs.py shtool.c stagemerge.py winplug.py; do
