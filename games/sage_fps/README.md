@@ -4,9 +4,11 @@ The game draws at 60 fps instead of 30; its logic stays at 15 Hz, so game speed,
 are unchanged. This is [CNCStuff/cnc3_fps_patch](https://github.com/CNCStuff/cnc3_fps_patch) (WTFPL; see
 `upstream/LICENSE`, `upstream/UPSTREAM`, design notes in `upstream/implementation.md`), applied for DAISY.
 
-**Automatic.** DAISY's build (`tools/build.py`) runs `sage_fps.py bake` on every program it converts. For a supported
-Tiberium Wars or Kane's Wrath exe it writes a patched copy into the build folder and converts that; any other program is
-left alone. The game's own files are never changed. `DAISY_SAGE_FPS=off` turns it off; `45`, `60` (default), `75` or `90`
+**Automatic.** DAISY's build (`tools/build.py`) runs `sage_fps.py bake` on every program it converts; any program that
+is not a supported Tiberium Wars or Kane's Wrath exe is left alone. DAISY's loader reads the exe from the game folder
+when the game runs, so the baked exe is placed there: DAISY.app writes it into the app's copy of the game (the folder
+you converted from is not touched); a rebuild of DAISY's own game copy replaces the exe and keeps the original beside
+it as `<exe>.orig`. `DAISY_SAGE_FPS=off` turns it off (and puts the original exe back); `45`, `60` (default), `75` or `90`
 picks the rate. 60 suits 60 Hz and 120 Hz screens (vsync is on).
 
 **How.** On Windows the patch is a `dinput8.dll` that rewrites the game's code in memory. DAISY converts the code once,

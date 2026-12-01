@@ -79,9 +79,16 @@ def baked_header(layout, fps, pe):
              f"#define SAGE_RETAIL_SHAKE_DECAY {_f32(pe, L['camera_input.retail_shake_decay'])}",
              f"#define SAGE_IAT_timeGetTime {base + slots['winmm.dll!timeGetTime']:#x}u",
              f"#define SAGE_IAT_OutputDebugStringA {base + slots['kernel32.dll!OutputDebugStringA']:#x}u",
+             f'#define SAGE_ORIGINAL_TARGET_COUNT {len(ORIGINAL_TARGETS)}',
              '#define SAGE_BAKED_LAYOUT ' + _c_init(tree), '']
     return '\n'.join(lines)
 
+
+# original functions the hooks call through pointers: the bake removed their only direct call, so the hook code
+# calls each one directly from sage_original_anchor (never run) for DAISY's converter to find them
+ORIGINAL_TARGETS = ('bootstrap.runtime_config_call.target', 'bootstrap.start_session_tail.target',
+                    'keyboard.hardware_poll.target', 'keyboard.check_repeat.target', 'visual.particle_simulation.target',
+                    'audio.update_function', 'camera_input.scroll_by_function')
 
 CFLAGS = ['-target', 'i686-pc-windows-msvc', '-O2', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
           '-mno-stack-arg-probe', '-fno-asynchronous-unwind-tables', '-fno-exceptions', '-g0', '-w', '-DSAGE_DAISY']
@@ -109,7 +116,14 @@ def build_hooks(pe, layout, fps):
     size = len(coff_link.link(objs, 0x10000000, 0x20000000, {}).code)       # first pass: the code's size
     crva, drva = pe_sections.plan_vas(pe, size)
     base = pe_sections.image_base(pe)
-    return coff_link.link(objs, base + crva, base + drva, {}), crva, drva
+    L = coff_link.link(objs, base + crva, base + drva, {})
+    import struct
+    code = bytearray(L.code); a = coff_link.find(L.symbols, 'sage_original_anchor')
+    for i, k in enumerate(ORIGINAL_TARGETS):
+        at = a + 5 * i
+        if code[at - base - crva] != 0xE8: raise RuntimeError('sage_original_anchor: unexpected code')
+        struct.pack_into('<i', code, at - base - crva + 1, base + layout[k] - (at + 5))
+    return L._replace(code=bytes(code)), crva, drva
 
 
 RATES = (45, 60, 75, 90)

@@ -3,7 +3,7 @@ import os, struct, sys, unittest
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import capstone
-KW = os.environ.get('SAGE_KW_DAT', os.path.expanduser('~/Library/Application Support/DAISY/Games/KW/data/RetailExe/1.2/cnc3ep1.dat'))
+from tests.gamefiles import KW
 
 # every code write in upstream/game_patches.c install_* and runtime.c install_bootstrap_hooks (data writes such as the
 # scrollBy and audio vtable slots stay at run time)
@@ -72,6 +72,17 @@ class Bake(unittest.TestCase):
         for h in ('scroll_by_at_retail_speed', 'update_audio_at_retail_rate', 'held_zoom_in_at_retail_speed',
                   'poll_keyboard_at_retail_rate', 'get_retail_limiter_interval', 'runtime_config_thiscall_hook'):
             self.assertIn(coff_link.find(self.L.symbols, h), targets, h)
+
+    def test_every_original_target_is_reachable_by_direct_call(self):
+        """targets the hooks call through pointers lost their direct call to the bake; DAISY must still find them"""
+        import coff_link
+        md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+        cva = self.base + self.crva
+        calls = {int(i.op_str, 16) for i in md.disasm(self.L.code, cva) if i.mnemonic == 'call' and i.op_str.startswith('0x')}
+        for k in ('bootstrap.runtime_config_call.target', 'bootstrap.start_session_tail.target', 'keyboard.hardware_poll.target',
+                  'keyboard.check_repeat.target', 'visual.particle_simulation.target', 'audio.update_function',
+                  'camera_input.scroll_by_function'):
+            self.assertIn(self.base + self.layout[k], calls, k)
 
     def test_edits_do_not_overlap(self):
         spans = sorted((e.rva, e.rva + len(e.new), e.name) for e in self.edits)

@@ -3,7 +3,7 @@ import os, struct, sys, unittest
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-KW = os.environ.get('SAGE_KW_DAT', os.path.expanduser('~/Library/Application Support/DAISY/Games/KW/data/RetailExe/1.2/cnc3ep1.dat'))
+from tests.gamefiles import KW
 
 @unittest.skipUnless(os.path.exists(KW), 'KW exe not present')
 class Sections(unittest.TestCase):

@@ -2,7 +2,7 @@
 import hashlib, importlib.util, os, shutil, subprocess, sys, tempfile, unittest
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(os.path.dirname(HERE))
-KW = os.environ.get('SAGE_KW_DAT', os.path.expanduser('~/Library/Application Support/DAISY/Games/KW/data/RetailExe/1.2/cnc3ep1.dat'))
+from tests.gamefiles import KW
 OTHER = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(KW))), 'msvcr80.dll')   # a PE that is no SAGE game
 sha = lambda p: hashlib.sha256(open(p, 'rb').read()).hexdigest()
 run = lambda *a: subprocess.run([sys.executable, '-I', '-B', os.path.join(HERE, 'sage_fps.py')] + list(a), capture_output=True, text=True)
@@ -34,15 +34,58 @@ class Cli(unittest.TestCase):
         r = run('bake', KW, os.path.join(self.d, 'o.dat'), '--fps', '50')
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
-    def test_build_bakes_only_sage_games(self):
+    def _build(self):
         spec = importlib.util.spec_from_file_location('daisy_build', os.path.join(REPO, 'tools', 'build.py'))
-        b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
-        p = b.sage_fps_exe(KW, self.d)
-        self.assertEqual(p, os.path.join(self.d, 'sage_fps', 'cnc3ep1.dat'))
-        self.assertNotEqual(sha(p), sha(KW))
-        if os.path.exists(OTHER): self.assertEqual(b.sage_fps_exe(OTHER, self.d), OTHER)
+        b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b); return b
+
+    def test_build_bakes_in_place_keeping_the_original(self):
+        """relink into DAISY's own game copy: the exe there becomes the baked one (the loader reads it at run time)"""
+        b = self._build(); g = os.path.join(self.d, 'game'); os.makedirs(os.path.join(g, 'RetailExe', '1.2'))
+        exe = os.path.join(g, 'RetailExe', '1.2', 'cnc3ep1.dat'); shutil.copy2(KW, exe); orig_sha = sha(KW)
+        self.assertEqual(b.sage_fps_exe(exe, g, None), exe)
+        self.assertNotEqual(sha(exe), orig_sha)
+        self.assertEqual(sha(exe + '.orig'), orig_sha)
+        baked, mtime = sha(exe), os.path.getmtime(exe)
+        self.assertEqual(b.sage_fps_exe(exe, g, None), exe)          # again: from .orig, same bytes, same time
+        self.assertEqual((sha(exe), os.path.getmtime(exe)), (baked, mtime))
         os.environ['DAISY_SAGE_FPS'] = 'off'
-        try: self.assertEqual(b.sage_fps_exe(KW, self.d), KW)
+        try: self.assertEqual(b.sage_fps_exe(exe, g, None), exe)
         finally: del os.environ['DAISY_SAGE_FPS']
+        self.assertEqual(sha(exe), orig_sha)
+        self.assertFalse(os.path.exists(exe + '.orig'))
+
+    def test_build_with_data_folder_leaves_the_source_alone(self):
+        """DAISY.app: built from the user's folder, the app's data copy gets the baked exe"""
+        b = self._build(); g = os.path.join(self.d, 'src'); data = os.path.join(self.d, 'data')
+        for r in (g, data): os.makedirs(os.path.join(r, 'RetailExe', '1.2'))
+        exe = os.path.join(g, 'RetailExe', '1.2', 'cnc3ep1.dat'); shutil.copy2(KW, exe)
+        shutil.copy2(KW, os.path.join(data, 'RetailExe', '1.2', 'cnc3ep1.dat'))
+        p = b.sage_fps_exe(exe, g, data)
+        self.assertEqual(p, os.path.join(data, 'RetailExe', '1.2', 'cnc3ep1.dat'))
+        self.assertEqual(sha(exe), sha(KW))
+        self.assertNotEqual(sha(p), sha(KW))
+        self.assertFalse(os.path.exists(exe + '.orig'))
+
+    def test_build_from_an_already_baked_folder_starts_from_the_original(self):
+        """dropping a folder DAISY already baked (exe + exe.orig): the app's copy is baked again from the original"""
+        b = self._build(); g = os.path.join(self.d, 'src'); data = os.path.join(self.d, 'data')
+        for r in (g, data): os.makedirs(os.path.join(r, 'RetailExe', '1.2'))
+        exe = os.path.join(g, 'RetailExe', '1.2', 'cnc3ep1.dat'); shutil.copy2(KW, exe)
+        b.sage_fps_exe(exe, g, None); baked = sha(exe)                       # the source folder now holds exe + .orig
+        shutil.copy2(exe, os.path.join(data, 'RetailExe', '1.2', 'cnc3ep1.dat'))
+        p = b.sage_fps_exe(exe, g, data)
+        self.assertEqual(sha(p), baked)
+        os.environ['DAISY_SAGE_FPS'] = 'off'
+        try: p = b.sage_fps_exe(exe, g, data)
+        finally: del os.environ['DAISY_SAGE_FPS']
+        self.assertEqual(sha(p), sha(KW), 'off gives the app the original exe')
+        self.assertEqual(sha(exe), baked, 'the folder built from is not touched')
+
+    @unittest.skipUnless(os.path.exists(OTHER), 'no second PE')
+    def test_build_leaves_other_programs_alone(self):
+        b = self._build(); x = os.path.join(self.d, 'msvcr80.dll'); shutil.copy2(OTHER, x)
+        self.assertEqual(b.sage_fps_exe(x, self.d, None), x)
+        self.assertEqual(sha(x), sha(OTHER))
+        self.assertFalse(os.path.exists(x + '.orig'))
 
 if __name__ == '__main__': unittest.main()

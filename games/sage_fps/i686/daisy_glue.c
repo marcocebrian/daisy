@@ -12,6 +12,8 @@
 #include "baked_layout.h"
 #include "x87_powf.h"
 
+#define SAGE_STR2(x) #x
+#define SAGE_STR(x) SAGE_STR2(x)
 const GameLayout g_sage_baked_layout = SAGE_BAKED_LAYOUT;
 const Config g_sage_retail_config = { TRUE, TRUE, 30u, TRUE };
 int _fltused;
@@ -74,4 +76,12 @@ BOOL patch_transaction_write(PatchTransaction *t, void *destination, const void 
 }
 void patch_transaction_rollback(PatchTransaction *t) {
     while (t->count) { PatchRecord *r = &t->records[--t->count]; memcpy(r->destination, r->original, r->size); }
+}
+
+/* Never runs (called from sage_discovery_anchor): a direct CALL to each original function a hook calls through a
+   pointer. The bake replaced their only direct call with one to the hook, and DAISY's converter finds code by its
+   direct calls; without this the game stopped at "indirect branch to ..., which has no rewritten code". The CALLs are
+   empty slots here; sage_fps.build_hooks fills in their targets (ORIGINAL_TARGETS) once the code's address is known. */
+__attribute__((naked, noinline)) void sage_original_anchor(void) {
+    __asm__ volatile(".rept " SAGE_STR(SAGE_ORIGINAL_TARGET_COUNT) "\n\t.byte 0xE8, 0, 0, 0, 0\n\t.endr\n\tret");
 }

@@ -2,9 +2,7 @@
 import os, shutil, subprocess, sys, tempfile, unittest
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
-KW = os.environ.get('SAGE_KW_DAT', os.path.expanduser(
-    '~/Library/Application Support/DAISY/Games/KW/data/RetailExe/1.2/cnc3ep1.dat.orig'))
-if not os.path.exists(KW): KW = KW[:-5] if KW.endswith('.orig') else KW
+from tests.gamefiles import KW
 BASE = 0x400000
 
 @unittest.skipUnless(os.path.exists(KW), 'KW exe not present')
