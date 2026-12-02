@@ -53,6 +53,16 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
   first time an effect appears); cheaper pipeline lookups for every draw.
 - The GPU is busy only a fifth of each frame: the limit is the game's own code, not graphics.
 
+**Smooth scrolling, even on older Macs**
+- Panning the camera on an M1 Max with a 5K display used to drop C&C 3 to 17-22 fps and slow every player in the LAN
+  game with it. It now holds 30 fps: the terrain picking that runs every frame while the camera moves (25-45% of the
+  game's main thread) runs as SSE instead of the old x87 floating-point code Rosetta runs slowly.
+- Matrix and vector copies the game made through the x87 unit (one alone took 2.6% of the main thread) are now plain
+  copies, bit for bit the same, so multiplayer stays in sync.
+- Direct3D effect maths (the shader constants d3dx9 computes for every draw) runs as SSE: 1,543 x87 sequences
+  converted, up to 10% of the main thread early in a match on an M1 Max.
+- Anti-aliasing follows the game's own option, on or off. Before, turning it off had no effect at start.
+
 **Running**
 - Fullscreen games behave as on Windows when you switch away: the window minimises, DirectInput loses its devices,
   the game gets its activation messages in Windows' order, and coming back is fast.
