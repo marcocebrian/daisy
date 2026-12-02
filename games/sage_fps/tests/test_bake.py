@@ -21,7 +21,9 @@ UPSTREAM_CODE_WRITES = [
     'display limiter branch', 'retail frame-limiter interval',
 ]
 
-DAISY_CODE_WRITES = ['camera max height']   # DAISY only, after upstream's (bake.py camera_max_height_site)
+DAISY_CODE_WRITES = ['camera max height',   # DAISY only, after upstream's (bake.py camera_max_height_site)
+                     'terrain ray normal 1', 'terrain ray plane 1', 'terrain ray normal 2', 'terrain ray plane 2'] + [  # terrain_ray_sites
+                     f'float copy {i}' for i in range(1, 10)]   # float_copy_sites
 
 
 @unittest.skipUnless(os.path.exists(KW), 'KW exe not present')
@@ -48,6 +50,30 @@ class Bake(unittest.TestCase):
         self.assertEqual(e.new[0], 0xE8); self.assertEqual(e.new[5:], b'\x90\x90')
         self.assertLess(self.base + self.crva - 1, target)
 
+    def test_terrain_ray_sites(self):
+        import bake
+        r = bake.terrain_ray_sites(self.pe)
+        self.assertEqual([(self.base + n, self.base + p) for n, p in r['pairs']], [(0x7b45ca, 0x7b45df), (0x7b4604, 0x7b4616)])
+        self.assertEqual(r['ray_test'], 0x89e61a)   # KW 1.02 EA/Origin 2009
+        code = (self.base + self.crva, self.base + self.crva + len(self.L.code))
+        for e in self.edits:
+            if not e.name.startswith('terrain ray'): continue
+            self.assertEqual(e.old[0], 0xE8, e.name)
+            target = self.base + e.rva + 5 + struct.unpack_from('<i', e.new, 1)[0]
+            self.assertTrue(code[0] <= target < code[1], e.name)
+
+    def test_float_copies(self):
+        import bake
+        sites = bake.float_copy_sites(self.pe)
+        self.assertEqual([(self.base + r, n) for r, n, _ in sites][:2], [(0x47286e, 12), (0x4766d5, 6)])
+        md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+        for e in self.edits:
+            if not e.name.startswith('float copy'): continue
+            ins = [(i.mnemonic, i.op_str) for i in md.disasm(e.new, 0)]
+            self.assertEqual(ins[:2], [('mov', 'eax, ecx'), ('mov', 'ecx, dword ptr [esp + 4]')], e.name)
+            self.assertIn(('rep movsd', 'dword ptr es:[edi], dword ptr [esi]'), ins, e.name)
+            self.assertEqual(ins[ins.index(('ret', '4'))-2:ins.index(('ret', '4'))], [('pop', 'edi'), ('pop', 'esi')], e.name)
+
     def test_every_old_matches_image(self):
         import pe_sections
         for e in self.edits:
@@ -64,7 +90,7 @@ class Bake(unittest.TestCase):
                 self.assertTrue(data[0] <= v < data[1], e.name)
                 continue
             calls = [i for i in md.disasm(e.new, self.base + e.rva) if i.mnemonic in ('call', 'jmp')]
-            if e.name in ('display limiter branch', 'keyboard private-frame increment'): continue
+            if e.name in ('display limiter branch', 'keyboard private-frame increment') or e.name.startswith('float copy'): continue   # rewritten in place
             self.assertTrue(calls, e.name)
             self.assertTrue(code[0] <= int(calls[0].op_str, 16) < code[1], e.name)
 

@@ -98,6 +98,7 @@ def baked_header(layout, fps, pe):
         *path, leaf = k.split('.')
         for p in path: node = node.setdefault(p, {})
         node[leaf] = f'{v}u' if not leaf.endswith('_kind') else str(v)
+    import bake as B
     slots = pe_sections.import_slots(pe)
     lo, hi = pe_sections.code_range(pe)
     L = layout
@@ -115,6 +116,7 @@ def baked_header(layout, fps, pe):
              f"#define SAGE_IAT_GetProcAddress {base + slots.get('kernel32.dll!GetProcAddress', -base):#x}u",
              f"#define SAGE_GD_CAMERA_MAX_HEIGHT {ini_field_offset(pe, 'DefaultCameraMaxHeight'):#x}u",
              f"#define SAGE_GLOBAL_DATA_POINTER {base + L['timing.global_data_pointer']:#x}u",
+             f"#define SAGE_RAY_TRIANGLE_TEST {(B.terrain_ray_sites(pe) or {}).get('ray_test', 0):#x}u",
              f'#define SAGE_ORIGINAL_TARGET_COUNT {len(ORIGINAL_TARGETS)}',
              '#define SAGE_BAKED_LAYOUT ' + _c_init(tree), '']
     return '\n'.join(lines)
@@ -136,7 +138,7 @@ def compile_hooks(layout, fps, pe):
     open(os.path.join(out, 'baked_layout.h'), 'w').write(baked_header(layout, fps, pe))
     objs = []
     srcs = ('upstream/game_patches.c', 'upstream/runtime.c', 'i686/daisy_glue.c') if fps != 30 else ()
-    for src in srcs + ('i686/camera.c',):
+    for src in srcs + ('i686/camera.c', 'i686/terrain_ray.c'):
         o = os.path.join(out, os.path.basename(src)[:-2] + '.obj')
         r = subprocess.run(['clang'] + CFLAGS + ['-I', out, '-I', os.path.join(HERE, 'i686'), '-I', os.path.join(HERE, 'shim'),
                             '-I', os.path.join(HERE, 'upstream'), '-c', os.path.join(HERE, src), '-o', o],

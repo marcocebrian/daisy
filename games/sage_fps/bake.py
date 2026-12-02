@@ -106,7 +106,86 @@ def daisy_edits(layout, pe, sym):
     t = coff_link.find(sym, 'sage_camera_max_height_hook')
     if c is None or t is None: return []
     new = b'\xE8' + struct.pack('<i', t - (base + c + 5)) + bytes([NOP, NOP])
-    return [Edit('camera max height', c, b'\xD9\x5E\x08\x80\x7D\xFF\x00', new)]
+    out = [Edit('camera max height', c, b'\xD9\x5E\x08\x80\x7D\xFF\x00', new)]
+    r = terrain_ray_sites(pe)
+    hn, hp = coff_link.find(sym, 'sage_triangle_normal_sse'), coff_link.find(sym, 'sage_triangle_plane_sse')
+    if r and hn is not None and hp is not None:
+        for i, (n, p) in enumerate(r['pairs'], 1):
+            for name, site, hook in ((f'terrain ray normal {i}', n, hn), (f'terrain ray plane {i}', p, hp)):
+                old = pe_sections.read(pe, site, 5)
+                out.append(Edit(name, site, old, b'\xE8' + struct.pack('<i', hook - (base + site + 5))))
+    for i, (rva, n, old) in enumerate(float_copy_sites(pe), 1):
+        out.append(Edit(f'float copy {i}', rva, old, float_copy_code(n, len(old))))
+    return out
+
+
+def float_copy_sites(pe):
+    """Matrix and vector copies (operator=) the compiler wrote as x87 loads and stores, slow under Rosetta: "mov eax,
+    ecx; mov ecx, [esp+4]", then fld/fstp of floats 0, 4, 8, ... in order, then "ret 4". [(RVA, float count, the
+    function's bytes)]. Matrix3D's copy alone took 2.6% of the game's main thread on an M1 Max."""
+    import re
+    rx = re.compile(rb'\x8b\xc1\x8b\x4c\x24\x04((?:\xd9\x01\xd9\x18|\xd9\x41.\xd9\x58.)+)\xc2\x04\x00', re.S)
+    out = []
+    for m in rx.finditer(pe):
+        body, i, n = m.group(1), 0, 0
+        while i < len(body):
+            if body[i:i + 4] == b'\xd9\x01\xd9\x18' and n == 0: i += 4
+            elif body[i:i + 2] == b'\xd9\x41' and body[i + 3:i + 5] == b'\xd9\x58' and body[i + 2] == body[i + 5] == 4 * n: i += 6
+            else: break
+            n += 1
+        if i != len(body) or n < 3: continue   # 2 floats: too short for the replacement (and too small to matter)
+        rva = _off_to_rva(pe, m.start())
+        if rva is not None: out.append((rva, n, m.group(0)))
+    return out
+
+
+def float_copy_code(n, size):
+    """The same copy as moves (bit for bit, signalling NaNs included), padded with int3 to the original size: EAX = the
+    destination (returned), ECX = the source (both overwritten by the original too); ESI and EDI saved."""
+    code = (b'\x8b\xc1\x8b\x4c\x24\x04'                        # mov eax, ecx; mov ecx, [esp+4]
+            b'\x56\x57\x8b\xf1\x8b\xf8' + b'\xb9' + struct.pack('<I', n) +   # push esi; push edi; mov esi, ecx; mov edi, eax; mov ecx, n
+            b'\xf3\xa5\x5f\x5e\xc2\x04\x00')                    # rep movsd; pop edi; pop esi; ret 4
+    assert len(code) <= size
+    return code + b'\xcc' * (size - len(code))
+
+
+TRI_NORMAL_SIG = bytes.fromhex('558bec83ec10568bf18b4610f30f1018')        # push ebp; ...; mov esi, ecx; mov eax, [esi+10h]; movss xmm3, [eax]
+TRI_PLANE_SIG = bytes.fromhex('8b4424088b480cd94108ff74240cd84808d94104')  # x87 dot(normal, p0), then the ray-triangle test
+
+
+def terrain_ray_sites(pe):
+    """The height map's Cast_Ray calls the triangle-normal and plane helpers twice each (two triangles per cell):
+    {'pairs': [(normal call RVA, plane call RVA), x2], 'ray_test': VA of the game's ray-triangle test}, or None.
+    Each helper must match exactly once; the two Cast_Ray pairs are the "normal call, then plane call" pairs that sit
+    within 0x80 bytes of each other (another caller elsewhere makes a single pair)."""
+    def one(sig):
+        i = pe.find(sig)
+        if i < 0 or pe.find(sig, i + 1) >= 0: return None
+        return _off_to_rva(pe, i)
+    tn, tp = one(TRI_NORMAL_SIG), one(TRI_PLANE_SIG)
+    if tn is None or tp is None: return None
+    if pe_sections.read(pe, tp + 0x28, 1) != b'\xE8': return None
+    ray_test = tp + 0x2d + struct.unpack('<i', pe_sections.read(pe, tp + 0x29, 4))[0]
+    calls = []
+    for sec in pe_sections.sections(pe):
+        if not sec[0].startswith('.text'): continue
+        seg = pe[sec[3]:sec[3] + sec[4]]; i = seg.find(b'\xE8')
+        while 0 <= i <= len(seg) - 5:
+            rva = sec[1] + i; t = rva + 5 + struct.unpack_from('<i', seg, i + 1)[0]
+            if t == tn: calls.append(('N', rva))
+            elif t == tp: calls.append(('P', rva))
+            i = seg.find(b'\xE8', i + 1)
+    calls.sort(key=lambda c: c[1])
+    pairs = [(a[1], b[1]) for a, b in zip(calls, calls[1:]) if a[0] == 'N' and b[0] == 'P' and b[1] - a[1] < 0x20]
+    close = [(x, y) for x, y in zip(pairs, pairs[1:]) if y[0] - x[0] < 0x80]
+    if len(close) != 1: return None
+    return {'pairs': list(close[0]), 'ray_test': pe_sections.image_base(pe) + ray_test}
+
+
+def _off_to_rva(pe, off):
+    for sec in pe_sections.sections(pe):
+        if sec[3] <= off < sec[3] + sec[4]: return sec[1] + off - sec[3]
+    return None
 
 
 def camera_max_height_site(pe, layout):
