@@ -185,6 +185,15 @@ class PE:
 
 
 class Rewriter:
+    @staticmethod
+    def ftc_lookup(reg, tmp, done):
+        """In-line lookup of an original code address (reg, 32-bit) in the runtime's cache: on a hit reg becomes the
+        rewritten address and execution goes to done; on a miss it falls through (to the runtime call). Uses tmp and r10."""
+        miss = done + '_m'
+        return [f'mov {tmp}d, {reg}d', f'shr {tmp}d, 4', f'and {tmp}d, 0xfff', 'lea r10, [rip + _pe2_ftc]',
+                f'mov {tmp}, qword ptr [r10 + {tmp}*8]', f'cmp {tmp}d, {reg}d', f'jne {miss}', f'shr {tmp}, 32',
+                f'mov {reg}d, {tmp}d', f'jmp {done}', f'{miss}:']
+
     def __init__(self, pe, prefix):
         global REG
         self.pe, self.prefix = pe, prefix
@@ -579,11 +588,16 @@ class Rewriter:
                 return push_ret + [f'jmp {self.L(ops[0].imm - self.pe.base)}']
             # every code pointer the program can hold already is the address of rewritten code; r11 builds the return address
             # an address below the runtime is an original one the program computed: the runtime maps it
+            # the runtime's cache of original -> rewritten addresses (glue.s _pe2_ftc, rewritten << 32 | original) is
+            # checked here, in line: a hit costs a few instructions, a miss calls the runtime as before. r10 is never
+            # used by rewritten code; r11 only afterwards (push_ret); the flags were already clobbered by the cmp
             k = self.L(rva) + '_x'
-            return [f'mov r9d, {self.operand(ops[0])}', 'cmp r9d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r9', f'{k}:'] + push_ret + ['jmp r9']
+            return [f'mov r9d, {self.operand(ops[0])}', 'cmp r9d, 0xa0000000', f'jae {k}'] + self.ftc_lookup('r9', 'r11', k) + \
+                   ['call _pe2_fix_r9', f'{k}:'] + push_ret + ['jmp r9']
         if m == 'jmp':
-            k = self.L(rva) + '_x'
-            return [f'mov r11d, {self.operand(ops[0])}', 'cmp r11d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r11', f'{k}:', 'jmp r11']
+            k = self.L(rva) + '_x'   # r9 is free here: it only carries a call's target to its jmp
+            return [f'mov r11d, {self.operand(ops[0])}', 'cmp r11d, 0xa0000000', f'jae {k}'] + self.ftc_lookup('r11', 'r9', k) + \
+                   ['call _pe2_fix_r11', f'{k}:', 'jmp r11']
         if m == 'ret':
             n = ops[0].imm if ops else 0
             return ['mov r11d, dword ptr [esp]', f'lea esp, [esp + {4 + n}]', 'jmp r11']

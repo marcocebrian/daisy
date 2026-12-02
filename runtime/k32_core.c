@@ -166,8 +166,15 @@ NATIVE(kernel32, DeleteCriticalSection, 1) {
     }
     return 0;
 }
+/* Windows spins on a busy critical section before it sleeps: the holder usually leaves within microseconds, and a
+   sleep and wake-up through the kernel cost far more (C&C 3's threads meet on a few locks every frame). Up to 128
+   tries, then the usual blocking lock; an uncontended or recursive enter takes the lock on the first try as before. */
+static void cs_lock(pthread_mutex_t *m) {
+    for (int i = 0; i < 128; i++) { if (!pthread_mutex_trylock(m)) return; __builtin_ia32_pause(); }
+    pthread_mutex_lock(m);
+}
 NATIVE(kernel32, EnterCriticalSection, 1) {
-    uint32_t *cs = P(a[0]); pthread_mutex_lock(cs_mutex(cs));
+    uint32_t *cs = P(a[0]); cs_lock(cs_mutex(cs));
     cs[3] = *teb32(TEB_TID); cs[2]++; cs[1]++; return 0;
 }
 NATIVE(kernel32, TryEnterCriticalSection, 1) {

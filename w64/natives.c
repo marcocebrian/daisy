@@ -8,9 +8,10 @@
 #include <time.h>
 #include <errno.h>
 typedef struct { pthread_mutex_t *m; } cs64;
-W64(KERNEL32, InitializeCriticalSection, void, cs64 *c) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); c->m = malloc(sizeof *c->m); pthread_mutex_init(c->m, &a); }
+W64(KERNEL32, InitializeCriticalSection, void, cs64 *c) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutexattr_setpolicy_np(&a, PTHREAD_MUTEX_POLICY_FIRSTFIT_NP); c->m = malloc(sizeof *c->m); pthread_mutex_init(c->m, &a); }
 W64(KERNEL32, DeleteCriticalSection, void, cs64 *c) { if (c->m) { pthread_mutex_destroy(c->m); free(c->m); c->m = 0; } }
-W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { pthread_mutex_lock(c->m); }
+/* spin before sleeping, as Windows does (runtime/k32_core.c cs_lock) */
+W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { for (int i = 0; i < 128; i++) { if (!pthread_mutex_trylock(c->m)) return; __builtin_ia32_pause(); } pthread_mutex_lock(c->m); }
 W64(KERNEL32, LeaveCriticalSection, void, cs64 *c) { pthread_mutex_unlock(c->m); }
 W64(KERNEL32, GetLastError, uint32_t, void) { return *(uint32_t *)(w64_teb() + 0x68); }
 W64(KERNEL32, Sleep, void, uint32_t ms) { usleep(ms * 1000); }

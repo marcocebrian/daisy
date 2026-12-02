@@ -208,8 +208,16 @@ _pe2_bridge:
 .endm
 fixtarget _pe2_fix_r9, r9, r11
 fixtarget _pe2_fix_r11, r11, r9
+# entry 0 holds a key no lookup can match (original addresses reach the cache only below 0xa0000000): an empty entry
+# would otherwise "hit" for address 0, and a call through a null pointer would jump to 0 instead of stopping with the
+# runtime's message
+.data
+.p2align 4
 .globl _pe2_ftc
-.zerofill __DATA,__bss,_pe2_ftc,32768,4
+_pe2_ftc:
+    .quad 0xffffffff
+    .zero 32760
+.text
 
 # Unresolved import: r10d = index into the missing-name table.
 .globl _pe2_missing
