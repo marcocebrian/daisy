@@ -44,6 +44,15 @@ Direct3D 9 games get them too. The details, with the measured cause of each prob
   point sprites, scaled `StretchRect` (Tiberium glow, heat haze), the real display mode.
 - The 64-bit Direct3D 9 layer builds from the same sources again.
 
+**Faster big battles** (measured on a 6-player C&C 3 battle, all brutal AIs)
+- About 30% less of the game's time lost in macOS system calls (26% of the main thread down to 18.5%).
+- Frames reach the screen without Metal drawables: Apple's frame-pacing overhead (8% of the game thread) is gone.
+- Thread wake-ups only for threads that wait: a 10% cost removed.
+- Calls through vtables and callbacks answered from a cache: a 6% cost removed.
+- The game's threads run on the performance cores; compiled GPU shaders are kept between launches (no hitch the
+  first time an effect appears); cheaper pipeline lookups for every draw.
+- The GPU is busy only a fifth of each frame: the limit is the game's own code, not graphics.
+
 **Running**
 - Fullscreen games behave as on Windows when you switch away: the window minimises, DirectInput loses its devices,
   the game gets its activation messages in Windows' order, and coming back is fast.
