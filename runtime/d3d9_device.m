@@ -569,6 +569,7 @@ static uint32_t present(device *d) {
             });
         }
         if (pe2_present_surface && pe2_present_surface(d->layer, d->bb->parent->tex, d->cmd, 0)) goto shown;
+        extern _Atomic uint64_t pe2_gpu_us;
         static double g_t_drawable;   /* time nextDrawable kept the program waiting (the display or GPU is behind) */
         double td0 = CACurrentMediaTime();
         id<CAMetalDrawable> dr = [d->layer nextDrawable];
@@ -591,7 +592,7 @@ static uint32_t present(device *d) {
         shown:;
         dispatch_semaphore_t sem = d->inflight;
         { double t0 = CACurrentMediaTime(); dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER); d->t_sem += CACurrentMediaTime() - t0; }   /* time the GPU kept the program waiting */
-        [d->cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) { if (cb.status == MTLCommandBufferStatusError) { static int said; if (said++ < 3) fprintf(stderr, "d3d: frame command buffer failed: %s\n", cb.error.localizedDescription.UTF8String); } dispatch_semaphore_signal(sem); }];   /* a failed buffer drops its frame */
+        [d->cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) { { extern _Atomic uint64_t pe2_gpu_us; double g = cb.GPUEndTime - cb.GPUStartTime; if (g > 0 && g < 1) pe2_gpu_us += (uint64_t)(g * 1e6); } if (cb.status == MTLCommandBufferStatusError) { static int said; if (said++ < 3) fprintf(stderr, "d3d: frame command buffer failed: %s\n", cb.error.localizedDescription.UTF8String); } dispatch_semaphore_signal(sem); }];   /* a failed buffer drops its frame */
         d->ring_use[d->ring_idx] = d->submit;
         cmd_commit(d, 0);
         /* next frame's transient data goes to the next ring; wait if that ring is still in use */
@@ -604,7 +605,7 @@ static uint32_t present(device *d) {
           if (dt > d->t_maxframe) d->t_maxframe = dt; if (dt > 0.045) d->n_slowframe++; }
         if (!g_t0) g_t0 = now;
         static int stats = -1; if (stats < 0) stats = getenv("PE2_TRACE") || getenv("PE2_STATS");   /* the 5 s line: traced runs only */
-        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, gpu busy %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, atomic_exchange(&pe2_gpu_us, 0) / 1000.0, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();
@@ -1168,3 +1169,4 @@ NATIVE(d3dx9, D3DXLoadSurfaceFromMemory, 10) {
     return orig ? pe2_callback(orig, a, 10) : D3DERR_INVALIDCALL;
 }
 #endif
+_Atomic unsigned long long pe2_gpu_us;   /* d3d9_device.m: GPU time of the frames finished, for the frame-rate line */
