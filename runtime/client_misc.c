@@ -161,7 +161,7 @@ COM(IDirectInputDevice8A, GetDeviceData, 5) {
     uint8_t *out = a[2] ? P(a[2]) : 0;
     if (di_lost(d)) { *(uint32_t *)P(a[3]) = 0; return 0x8007001E; }   /* DIERR_INPUTLOST */
     if (!d->acquired) { *(uint32_t *)P(a[3]) = 0; return 0x8007000C; }
-    #define EMIT(ofs, data) do { if (out && n < cap) { uint32_t *e = (uint32_t *)(out + n * osz); memset(e, 0, osz); e[0] = (ofs); e[1] = (data); e[2] = (uint32_t)(clock() / 1000); e[3] = d->seq++; } n++; } while (0)
+    #define EMIT(ofs, data) do { if (out && n < cap) { uint32_t *e = (uint32_t *)(out + n * osz); memset(e, 0, osz); e[0] = (ofs); e[1] = (data); e[2] = (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); e[3] = d->seq++; } n++; } while (0)
     if (d->kind == 1) {
         uint8_t sc; int dn; uint32_t t, s;
         while ((out ? n < cap : 1) && pe2_dik_pop(&sc, &dn, &t, &s)) { if (out) EMIT(sc, dn ? 0x80 : 0); else n++; }
