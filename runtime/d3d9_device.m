@@ -8,6 +8,7 @@
 #include "d3d9_priv.h"
 #include <math.h>
 #import <AppKit/AppKit.h>
+#import <IOSurface/IOSurface.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -137,11 +138,12 @@ static id<MTLBlitCommandEncoder> blit_enc(device *d) {
     d->blit = [[d->cmd blitCommandEncoder] retain];
     return d->blit;
 }
+_Atomic uint32_t pe2_commits, pe2_commits_query;   /* command buffers committed (frame-rate line) */
 void cmd_commit(device *d, int wait) {
     enc_end(d);
-    if (d->upcmd) { [d->upblit endEncoding]; [d->upblit release]; d->upblit = nil; [d->upcmd commit]; [d->upcmd release]; d->upcmd = nil; }
+    if (d->upcmd) { [d->upblit endEncoding]; [d->upblit release]; d->upblit = nil; [d->upcmd commit]; [d->upcmd release]; d->upcmd = nil; pe2_commits++; }
     if (!d->cmd) return;
-    [d->cmd commit];
+    [d->cmd commit]; pe2_commits++;
     if (wait) [d->cmd waitUntilCompleted];
     [d->cmd release]; d->cmd = nil;
 }
@@ -523,6 +525,31 @@ static void dump_frame(device *d, uint64_t n) {
     if (getenv("PE2_SHOT_FINAL")) { g_shot_final_due = 1; return; }
     dump_tex(d, d->bb->parent->tex, n);
 }
+/* Frames reach the window as IOSurfaces (default): the finished picture (FXAA, MetalFX) is drawn into one of four
+   IOSurface-backed textures at the window's pixel size and set as the layer's contents when the GPU is done. No
+   CAMetalLayer drawables: nextDrawable cost a GPU resource creation, and the system's frame-pacing metrics hooked into
+   every drawable and encoder (a big C&C 3 battle on an M5 Pro: 11% of the game's main thread between them).
+   PE2_PRESENT=layer goes back to drawables. */
+typedef struct { int w, h, n; IOSurfaceRef s[4]; id<MTLTexture> t[4]; } surf_ring;
+static surf_ring g_sr;
+static id<MTLTexture> surface_next(device *d, int w, int h, IOSurfaceRef *sf) {
+    if (g_sr.w != w || g_sr.h != h) {
+        for (int i = 0; i < 4; i++) { [g_sr.t[i] release]; g_sr.t[i] = nil; if (g_sr.s[i]) CFRelease(g_sr.s[i]); g_sr.s[i] = 0; }
+        g_sr.w = w; g_sr.h = h;
+        for (int i = 0; i < 4; i++) {
+            NSDictionary *pr = @{(id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
+            g_sr.s[i] = IOSurfaceCreate((__bridge CFDictionaryRef)pr);
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+            td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite; td.storageMode = MTLStorageModeShared;
+            g_sr.t[i] = g_sr.s[i] ? [d->dev newTextureWithDescriptor:td iosurface:g_sr.s[i] plane:0] : nil;
+            if (!g_sr.t[i]) { fprintf(stderr, "d3d: no IOSurface frame %dx%d: back to drawables\n", w, h); g_sr.w = -1; return nil; }
+        }
+        CAMetalLayer *ly = d->layer;
+        dispatch_async(dispatch_get_main_queue(), ^{ ly.contentsGravity = kCAGravityResize; });
+        if (getenv("PE2_TRACE")) fprintf(stderr, "d3d: frames shown through IOSurfaces %dx%d\n", w, h);
+    }
+    int i = g_sr.n++ % 4; *sf = g_sr.s[i]; return g_sr.t[i];
+}
 static uint64_t g_total_frames;
 uint64_t pe2_drawlog_until;   /* frames below this are logged draw by draw (PE2_DRAWLOG_TRIGGER) */
 uint64_t pe2_frame_no(void) { return g_total_frames; }
@@ -569,6 +596,29 @@ static uint32_t present(device *d) {
             });
         }
         if (pe2_present_surface && pe2_present_surface(d->layer, d->bb->parent->tex, d->cmd, 0)) goto shown;
+        {   static int mode = -1; if (mode < 0) { const char *e = getenv("PE2_PRESENT"); mode = !(e && !strcmp(e, "layer")); }
+            CGSize ds = d->layer.drawableSize; IOSurfaceRef sf = 0;
+            id<MTLTexture> st = mode && g_sr.w >= 0 && ds.width >= 1 && ds.height >= 1 ? surface_next(d, (int)ds.width, (int)ds.height, &sf) : nil;
+            if (st) {
+                res *bt = d->bb->parent;
+                if (!d3d_post_encode(d->post, d->cmd, bt->tex, st, d->aa)) {
+                    if (bt->tex.pixelFormat == MTLPixelFormatBGRA8Unorm || bt->tex.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB) {
+                        id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
+                        uint32_t w = bt->w < st.width ? bt->w : (uint32_t)st.width, h = bt->h < st.height ? bt->h : (uint32_t)st.height;
+                        [be copyFromTexture:bt->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+                                  toTexture:st destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+                        [be endEncoding];
+                    } else { static int said; if (!said++) fprintf(stderr, "d3d: back buffer format %lu: frames through drawables\n", (unsigned long)bt->tex.pixelFormat); g_sr.w = -1; st = nil; }
+                }
+                if (st) {
+                    if (g_shot_final_due) { dump_tex(d, st, g_total_frames); g_shot_final_due = 0; }
+                    CAMetalLayer *ly = d->layer; CFRetain(sf);
+                    [d->cmd addCompletedHandler:^(id<MTLCommandBuffer> c) { (void)c; dispatch_async(dispatch_get_main_queue(), ^{
+                        [CATransaction begin]; [CATransaction setDisableActions:YES]; ly.contents = (__bridge id)sf; [CATransaction commit]; CFRelease(sf); }); }];
+                    goto shown;
+                }
+            }
+        }
         extern _Atomic uint64_t pe2_gpu_us;
         static double g_t_drawable;   /* time nextDrawable kept the program waiting (the display or GPU is behind) */
         double td0 = CACurrentMediaTime();
@@ -605,7 +655,7 @@ static uint32_t present(device *d) {
           if (dt > d->t_maxframe) d->t_maxframe = dt; if (dt > 0.045) d->n_slowframe++; }
         if (!g_t0) g_t0 = now;
         static int stats = -1; if (stats < 0) stats = getenv("PE2_TRACE") || getenv("PE2_STATS");   /* the 5 s line: traced runs only */
-        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, gpu busy %.0f ms, new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, atomic_exchange(&pe2_gpu_us, 0) / 1000.0, d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, gpu busy %.0f ms, commits %u (%u for queries), new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, atomic_exchange(&pe2_gpu_us, 0) / 1000.0, atomic_exchange(&pe2_commits, 0), atomic_exchange(&pe2_commits_query, 0), d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();
@@ -1122,7 +1172,7 @@ COM(D3DQuery, GetData, 4) {
     @autoreleasepool { res *r = R(a[0]); device *d = g_dev;
     if (!r->qissued) { if (a[1] && a[2] >= 4) *(uint32_t *)P(a[1]) = r->qtype == 8 ? 1 : 0; return 0; }
     if (atomic_load(&d->done) < r->qsubmit) {
-        if (d->cmd && r->qsubmit == d->submit) { cmd_commit(d, 0); cmd_begin(d); }
+        if (d->cmd && r->qsubmit == d->submit) { pe2_commits_query++; cmd_commit(d, 0); cmd_begin(d); }
         return S_FALSE;
     }
     if (a[1] && a[2] >= 4) *(uint32_t *)P(a[1]) = r->qtype == 8 ? 1 : 100000;

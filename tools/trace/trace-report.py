@@ -9,7 +9,7 @@ samples: the proportions are right, the "% of a core" is not under Rosetta), by 
 import re, sys, os, collections
 
 FPS = re.compile(r'd3d: ([\d.]+) fps, (\d+) draws/frame, (\d+) uploads \((\d+) MB\).*?passes/frame (\d+).*?gpu waits \d+ \((\d+) ms\), '
-                 r'waiting for frames (\d+) ms(?:, waiting for a drawable (\d+) ms)?(?:, gpu busy (\d+) ms)?, new pipelines (\d+) \((\d+) ms.*?'
+                 r'waiting for frames (\d+) ms(?:, waiting for a drawable (\d+) ms)?(?:, gpu busy (\d+) ms)?(?:, commits \d+ \(\d+ for queries\))?, new pipelines (\d+) \((\d+) ms.*?'
                  r'uploads (\d+) ms, draws (\d+) ms, longest frame (\d+) ms, frames over 45 ms (\d+)')
 PHEAD = re.compile(r'prof main: (\d+) samples in (\d+) s')
 PROW = re.compile(r'prof main:\s+([\d.]+)% 0x[0-9a-f]+ (\S+?)(?:\+(?:0x[0-9a-f]+|\d+))? (\S+)$')
