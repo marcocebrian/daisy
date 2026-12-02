@@ -111,9 +111,33 @@ _pe2_bridge:
 # An indirect call or jump to an address below the runtime (an original program address the program computed, such
 # as a Delphi exception handler + 5): \reg is replaced by the rewritten code for it. Every register but \reg,
 # the flags and the SSE registers are kept.
+# Fast path first: a direct-mapped cache of original -> rewritten addresses (pe2_ftc, 4096 entries of
+# rewritten << 32 | original, filled by loader.c pe2_fix_target for module code only), checked with two scratch
+# registers. A vtable or callback call that hits costs a few instructions instead of saving every register and a
+# binary search in C.
 .macro fixtarget name, reg, other
 .globl \name
 \name:
+    pushfq
+    push rax
+    push \other
+    mov \other\()d, \reg\()d
+    shr \other\()d, 4
+    and \other\()d, 0xfff
+    lea rax, [rip + _pe2_ftc]
+    mov \other, qword ptr [rax + \other*8]
+    cmp \other\()d, \reg\()d
+    jne 2f
+    shr \other, 32
+    mov \reg, \other
+    pop \other
+    pop rax
+    popfq
+    ret
+2:
+    pop \other
+    pop rax
+    popfq
     pushfq
     push rax
     push rcx
@@ -184,6 +208,8 @@ _pe2_bridge:
 .endm
 fixtarget _pe2_fix_r9, r9, r11
 fixtarget _pe2_fix_r11, r11, r9
+.globl _pe2_ftc
+.zerofill __DATA,__bss,_pe2_ftc,32768,4
 
 # Unresolved import: r10d = index into the missing-name table.
 .globl _pe2_missing

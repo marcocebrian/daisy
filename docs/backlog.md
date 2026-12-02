@@ -5,7 +5,10 @@ resolution, three resolutions, tooltip key names, setup script without choices).
 
 ## Performance
 
-0. **Runtime overhead first (next).** Late KW skirmish on an M5 Pro, main thread: ~25% in macOS kernel calls
+0. **Runtime overhead (first pass done 2026-12-02, not yet measured in a match):** per-waiter conditions for Windows
+   wait objects (32-bit) and broadcast only with waiters (64-bit), first-fit critical sections, a cache in front of
+   indirect-branch lookups (glue.s), idle sleeps growing to 0.5 ms, camera zoom cap 1.25x (panning on an M1 Max at 5K).
+   Before: Late KW skirmish on an M5 Pro, main thread: ~25% in macOS kernel calls
    (`__psynch_cvbroad` 10%: Windows events/locks waking threads; `mach_msg2_trap` 8%: yields; `kevent_id` 6%: dispatch
    semaphores) and ~6% in `pe2_fix_target` (indirect branches). Cutting these could give 20-30%. Measure on a saved
    late game with `PE2_TRACE` (game speed) and `PE2_PROF` (its "% of a core" undercounts under Rosetta; check `top`).

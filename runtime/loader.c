@@ -466,6 +466,10 @@ fixres pe2_fix_target(uint32_t orig, uint64_t from) {
     if (t && !self && ecx) { if (!(t >= g_text_lo && t < g_text_hi)) t = code_at(t); if (t) return (fixres){t, (1ull << 32) | ecx}; }
     uint32_t neu = code_at(orig);
     if (!neu) { fprintf(stderr, "pe2: indirect branch to %#x (from %#llx), which has no rewritten code\n", orig, (unsigned long long)from); fflush(stderr); _exit(73); }
+    if (!t) {   /* module code (static): glue.s fixtarget's cache answers the next branch here without this call */
+        extern uint64_t pe2_ftc[4096];
+        __atomic_store_n(&pe2_ftc[(orig >> 4) & 0xfff], (uint64_t)neu << 32 | orig, __ATOMIC_RELAXED);
+    }
     return (fixres){neu, 0};
 }
 uint64_t pe2_callback(uint32_t orig, const uint32_t *args, uint32_t n) {

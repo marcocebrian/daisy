@@ -51,7 +51,7 @@ K(WakeAllConditionVariable, void, void **v) { pthread_cond_broadcast(cvp(v)); }
 K(SleepConditionVariableCS, int, void **v, pthread_mutex_t **cs, uint32_t ms) {
     if (ms == 0xffffffff) return !pthread_cond_wait(cvp(v), *cs);
     struct timespec ts = {ms / 1000, ms % 1000 * 1000000}; if (pthread_cond_timedwait_relative_np(cvp(v), *cs, &ts)) { err(1460); return 0; } return 1; }
-K(InitializeCriticalSectionAndSpinCount, int, pthread_mutex_t **c, uint32_t n) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); *c = malloc(sizeof **c); pthread_mutex_init(*c, &a); return 1; }
+K(InitializeCriticalSectionAndSpinCount, int, pthread_mutex_t **c, uint32_t n) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutexattr_setpolicy_np(&a, PTHREAD_MUTEX_POLICY_FIRSTFIT_NP); *c = malloc(sizeof **c); pthread_mutex_init(*c, &a); return 1; }
 static uint8_t g_tlsu[1088];   /* 64 slots in the thread block, the rest behind its expansion pointer */
 static uint64_t *tlsp(uint32_t i, int make) { uint8_t *t = w64_teb(); if (i < 64) return (uint64_t *)(t + 0x1480) + i; uint64_t **x = (uint64_t **)(t + 0x1780); if (!*x && make) *x = calloc(1024, 8); return *x ? *x + (i - 64) : 0; }
 int w64_jit(void);
@@ -189,6 +189,11 @@ static uint64_t named(int kind, const void *n, int wide, uint64_t (^make)(void))
     if (make) { h = make(); if (fr >= 0 && h) { snprintf(g_nm[fr].n, 260, "%s", k); g_nm[fr].kind = kind; g_nm[fr].refs = 1; g_nm[fr].h = h; } err(0); } else err(2); pthread_mutex_unlock(&g_nmm); return h; }
 void w64_unname(uint64_t h) { pthread_mutex_lock(&g_nmm); for (int i = 0; i < 256; i++) if (g_nm[i].refs && g_nm[i].h == h) { g_nm[i].refs--; break; } pthread_mutex_unlock(&g_nmm); }
 static pthread_mutex_t g_sm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_sc = PTHREAD_COND_INITIALIZER;
+/* threads waiting on g_sc (under g_sm): a signal broadcasts only when there is one; most SetEvent calls have none,
+   and each broadcast is a system call */
+static int g_nw;
+#define WAIT_SC(call) (g_nw++, (call), g_nw--)
+#define WAKE_SC() do { if (g_nw) pthread_cond_broadcast(&g_sc); } while (0)
 #define EV 10
 static uint64_t mkev(int man, int init) { sobj *o = calloc(1, sizeof *o); o->kind = EV; o->manual = man; o->sig = init; err(0); return (uint64_t)o; }
 static int known(void *h) { uint64_t v = (uint64_t)h; return v > 0x10000 && v != ~0ull; }
@@ -198,23 +203,23 @@ static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms) {
     for (uint32_t i = 0; i < n; i++) if (!known(h[i])) { err(6); return ~0u; }
     uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; pthread_mutex_lock(&g_sm);
     for (;;) { if (all) { uint32_t i = 0; while (i < n && peekw(h[i])) i++; if (i == n) { for (i = 0; i < n; i++) tryw(h[i]); pthread_mutex_unlock(&g_sm); return 0; } } else for (uint32_t i = 0; i < n; i++) if (tryw(h[i])) { pthread_mutex_unlock(&g_sm); return i; }
-        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { pthread_mutex_unlock(&g_sm); return 258; } uint64_t d = end - now; if (d > 100000000) d = 100000000; struct timespec ts = {0, (long)d}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts); } }
-void w64_wake(void) { pthread_mutex_lock(&g_sm); pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { pthread_mutex_unlock(&g_sm); return 258; } uint64_t d = end - now; if (d > 100000000) d = 100000000; struct timespec ts = {0, (long)d}; WAIT_SC(pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts)); } }
+void w64_wake(void) { pthread_mutex_lock(&g_sm); WAKE_SC(); pthread_mutex_unlock(&g_sm); }
 uint32_t w64_wait1(void *h, uint32_t ms) { return waitn(1, &h, 0, ms); }
 K(WaitForMultipleObjects, uint32_t, uint32_t n, void **h, int all, uint32_t ms) { return waitn(n, h, all, ms); }
 K(WaitForSingleObjectEx, uint32_t, void *h, uint32_t ms, int al) { return waitn(1, &h, 0, ms); }
 K(CreateEventA, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 0, ^{ return mkev(m, i); }); }
 K(CreateEventW, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 1, ^{ return mkev(m, i); }); }
-K(SetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 1; pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); return 1; }
+K(SetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 1; WAKE_SC(); pthread_mutex_unlock(&g_sm); return 1; }
 K(ResetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 0; pthread_mutex_unlock(&g_sm); return 1; }
 static uint64_t mksem(int i, int m) { sobj *o = calloc(1, sizeof *o); o->kind = EV + 1; o->sig = i; o->max = m; err(0); return (uint64_t)o; }
 K(CreateSemaphoreA, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 0, ^{ return mksem(i, m); }); }
 K(CreateSemaphoreW, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 1, ^{ return mksem(i, m); }); }
-K(ReleaseSemaphore, int, sobj *o, int n, int32_t *p) { pthread_mutex_lock(&g_sm); int ok = o->sig + n <= o->max; if (p) *p = o->sig; if (ok) { o->sig += n; pthread_cond_broadcast(&g_sc); } pthread_mutex_unlock(&g_sm); if (!ok) err(298); return ok; }
+K(ReleaseSemaphore, int, sobj *o, int n, int32_t *p) { pthread_mutex_lock(&g_sm); int ok = o->sig + n <= o->max; if (p) *p = o->sig; if (ok) { o->sig += n; WAKE_SC(); } pthread_mutex_unlock(&g_sm); if (!ok) err(298); return ok; }
 static uint64_t mkmtx(int own) { sobj *o = calloc(1, sizeof *o); o->kind = EV + 2; if (own) { o->owner = pthread_self(); o->depth = 1; } err(0); return (uint64_t)o; }
 K(CreateMutexA, uint64_t, void *s, int own, const void *n) { return named(3, n, 0, ^{ return mkmtx(own); }); }
 K(CreateMutexW, uint64_t, void *s, int own, const void *n) { return named(3, n, 1, ^{ return mkmtx(own); }); }
-K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
+K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) WAKE_SC(); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
 K(InitializeCriticalSectionEx, int, pthread_mutex_t **c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
 K(TryEnterCriticalSection, int, pthread_mutex_t **c) { return !pthread_mutex_trylock(*c); }
 /* slim locks: the program's 8 bytes hold a pointer, made on first use */
@@ -398,7 +403,7 @@ K(TryAcquireSRWLockExclusive, int, void **v) { return !pthread_rwlock_trywrlock(
 K(TryAcquireSRWLockShared, int, void **v) { return !pthread_rwlock_tryrdlock(srw(v)); }
 /* a condition variable with a slim lock: bounded re-checks keep it simple; wake-ups may be spurious, as Windows allows */
 K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { pthread_rwlock_unlock(srw(l)); pthread_mutex_lock(&g_sm); uint32_t d = ms > 2 ? 2 : ms; struct timespec ts = {0, d * 1000000}; pthread_cond_timedwait_relative_np(cvp(v), &g_sm, &ts); pthread_mutex_unlock(&g_sm); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); return 1; }
-K(WaitOnAddress, int, const void *a, const void *c, uint64_t n, uint32_t ms) { uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (!memcmp(a, c, n)) { if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > end) { err(1460); return 0; } pthread_mutex_lock(&g_sm); struct timespec ts = {0, 1000000}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts); pthread_mutex_unlock(&g_sm); } return 1; }
+K(WaitOnAddress, int, const void *a, const void *c, uint64_t n, uint32_t ms) { uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (!memcmp(a, c, n)) { if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > end) { err(1460); return 0; } pthread_mutex_lock(&g_sm); struct timespec ts = {0, 1000000}; WAIT_SC(pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts)); pthread_mutex_unlock(&g_sm); } return 1; }
 K(WakeByAddressSingle, void, void *a) { w64_wake(); }
 K(WakeByAddressAll, void, void *a) { w64_wake(); }
 K(InitOnceExecuteOnce, int, void **o, WINAPI64 int (*f)(void *, void *, void **), void *p, void **c) { static pthread_mutex_t m = PTHREAD_RECURSIVE_MUTEX_INITIALIZER; pthread_mutex_lock(&m); int ok = 1; if (!*o) { void *x = 0; ok = f(o, p, &x); if (ok) *o = (void *)((uint64_t)x | 2); } if (c) *c = (void *)((uint64_t)*o & ~3ull); pthread_mutex_unlock(&m); return ok; }

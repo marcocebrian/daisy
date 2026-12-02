@@ -8,7 +8,8 @@
    game's own field table). The hook replaces "fstp dword [esi+8]; cmp byte [ebp-1], 0" right after the map lookup:
    the map's value is stored scaled, or, when the map has none, GlobalData's value is scaled before the game's own
    fallback reads it. The scale is the screen's width against a 16" MacBook Pro (345 mm), never below 1, at most
-   SAGE_ZOOM_MAX: 13-16" laptops keep the game's view, a 27" 5K gets 1.5x. The width is gdi32
+   SAGE_ZOOM_MAX: 13-16" laptops keep the game's view, a 27" 5K gets 1.25x (1.5x made panning too slow on an
+   M1 Max at 5K: 2.25x the map area to draw). The width is gdi32
    GetDeviceCaps(HORZSIZE), the display's real size under DAISY (PE2_SCREEN_MM=<w>x<h> tries another screen). Only the
    local camera changes: game logic and multiplayer do not. */
 #include <stdint.h>
@@ -18,7 +19,7 @@ typedef uint8_t u8; typedef uint32_t u32;
 #define WINAPI __stdcall
 #define SAGE_ZOOM_REFERENCE_MM 345.0f
 #ifndef SAGE_ZOOM_MAX
-#define SAGE_ZOOM_MAX 1.5f
+#define SAGE_ZOOM_MAX 1.25f
 #endif
 typedef void *(WINAPI *GetModuleHandleAFn)(const char *);
 typedef void *(WINAPI *GetProcAddressFn)(void *, const char *);

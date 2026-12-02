@@ -38,7 +38,7 @@ With the FPS patch (`DAISY_SAGE_FPS=60` etc.):
   (logic ticks per second against 15).
 Always (also at 30 fps, `i686/camera.c`):
 - *Zoom out on big screens.* The camera's highest point (the map's `cameraMaxHeight`, or GameData's
-  `DefaultCameraMaxHeight`) grows with the screen's width against a 16" MacBook Pro (345 mm), up to 1.5x on a 27"
+  `DefaultCameraMaxHeight`) grows with the screen's width against a 16" MacBook Pro (345 mm), up to 1.25x on a 27"
   screen; laptops keep the game's view. The width is gdi32 `GetDeviceCaps(HORZSIZE)`, the real display under DAISY
   (`PE2_SCREEN_MM=<w>x<h>` tries another). Only the local camera changes.
 
