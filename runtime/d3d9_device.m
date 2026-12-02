@@ -398,10 +398,14 @@ static void make_backbuffer(device *d) {
     else pe2_set_mode(d->hwnd, 0, 0);               /* windowed (again, after a Reset)  */
     set_default_viewport(d);
 }
-/* FXAA at present: on by default; off when the game checked for multisampling and chose none (d3d_aa_choice) */
+/* FXAA at present: on by default; off when the game checked for multisampling and chose none (d3d_aa_choice).
+   PE2_AA, else the converter's default for this game (pe2_aa_default in modules.c: "game" for C&C 3, whose own
+   option asks for multisampling when on and asks nothing when off). */
+extern const char *pe2_aa_default __attribute__((weak));
 static int aa_wanted(device *d) {
     extern int pe2_d3d_ms_queried;   /* the game asked CheckDeviceMultiSampleType (d3d9_api.m) */
-    return d3d_aa_choice(getenv("PE2_AA"), d->pp[4], pe2_d3d_ms_queried);
+    const char *e = getenv("PE2_AA"); if (!e && &pe2_aa_default) e = pe2_aa_default;
+    return d3d_aa_choice(e, d->pp[4], pe2_d3d_ms_queried);
 }
 COM(IDirect3D9, CreateDevice, 7) {
     @autoreleasepool {

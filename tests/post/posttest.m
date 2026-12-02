@@ -65,7 +65,8 @@ int main(void) {
               d3d_aa_choice(0, 0, 0) == 1 &&            /* a game that never mentions anti-aliasing */
               d3d_aa_choice(0, 1, 1) == 1 &&            /* asked for it (C&C 3: NONMASKABLE) */
               d3d_aa_choice(0, 0, 1) == 0 &&            /* checked for it, chose none: its own option is off */
-              d3d_aa_choice("off", 1, 1) == 0 && d3d_aa_choice("fxaa", 0, 1) == 1);
+              d3d_aa_choice("off", 1, 1) == 0 && d3d_aa_choice("fxaa", 0, 1) == 1 &&
+              d3d_aa_choice("game", 0, 0) == 0 && d3d_aa_choice("game", 1, 0) == 1);   /* C&C 3: its option alone */
     }
     return fails ? 1 : 0;
 }

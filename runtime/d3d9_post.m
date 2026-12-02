@@ -170,6 +170,7 @@ int d3d_post_encode(d3d_post *p, id<MTLCommandBuffer> cb, id<MTLTexture> src, id
 }
 
 int d3d_aa_choice(const char *env, uint32_t ms_type, int queried) {
+    if (env && !strcmp(env, "game")) return ms_type >= 1;   /* only when the game asks for it (C&C 3 asks only with its option on) */
     if (env) return strcmp(env, "off") != 0;
     if (ms_type >= 1) return 1;
     return !queried;

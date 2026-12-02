@@ -38,6 +38,9 @@ UNSUPPORTED = {'aaa', 'aas', 'daa', 'das', 'aam', 'aad', 'bound', 'into', 'lds',
                'pushaw', 'popaw', 'in', 'out', 'insb', 'insd',
                'outsb', 'outsd', 'sysenter', 'retf', 'iretd', 'lcall', 'ljmp'}
 LOOPS = {'loop', 'loope', 'loopne'}
+# Rewriter.plan_x87_sse: the x87 operations done in SSE, and the integer instructions allowed between them
+X87_SSE_OPS = {'fadd': 'add', 'fsub': 'sub', 'fmul': 'mul', 'fdiv': 'div', 'fsubr': 'sub', 'fdivr': 'div'}
+X87_SSE_NEUTRAL = {'mov', 'movzx', 'movsx', 'lea', 'add', 'sub', 'inc', 'dec', 'shl', 'shr', 'sar', 'and', 'or', 'xor', 'neg', 'not'}
 
 
 # The disassembler sometimes prints the wrong memory size for scalar SSE operands (e.g. comisd with xmmword),
@@ -536,7 +539,87 @@ class Rewriter:
             return f'{op.imm & 0xffffffff:#x}' if op.size == 4 else f'{op.imm:#x}'
         return self.mem(op)
 
+    def plan_x87_sse(self):
+        """x87 arithmetic through memory, done in SSE: "fld m; [integer instructions]; fadd/fsub/fsubr/fmul/fdiv/fdivr m;
+        [integer instructions]; fstp m", all three the same width, becomes an SSE load into xmm15, the operation, and an
+        SSE store. Rosetta runs x87 slowly; d3dx9's effect preshaders are loops of exactly this (shader constants
+        computed in doubles for every draw). xmm14/xmm15 do not exist in 32-bit code, so they are free here. Only when
+        nothing can enter the sequence after its fld: no branch target, code pointer or other fall-through on any of
+        its later instructions. The x87 stack is the same before and after; only the x87 status bits are not set.
+        Floats give the same bits (x87's extended intermediate rounds to float exactly as SSE does); doubles can
+        differ in the last bit, so by default only d3dx9 modules (shader constants, never game logic).
+        PE2_X87_SSE=off: never; =all: every module (experiments)."""
+        import os
+        self.x87 = {}
+        mode = os.environ.get('PE2_X87_SSE', '')
+        if mode == 'off' or (mode != 'all' and not self.prefix.startswith('m_d3dx9')):
+            return
+        order = sorted(self.insns)
+        targets = set(self.entries) | set(self.seh)
+        falls = defaultdict(list)
+        for rva in order:
+            insn = self.insns[rva]; m = flow_mn(insn.mnemonic)
+            if (m in JCC or m in ('jmp', 'call', 'jecxz', 'jcxz') or m in LOOPS) and insn.operands \
+                    and insn.operands[0].type == X.X86_OP_IMM:
+                targets.add(insn.operands[0].imm - self.pe.base)
+            falls[rva + insn.size].append(rva)
+
+        def mem(insn):      # its only operand, in memory, 4 or 8 bytes, no segment: (size, text)
+            ops = insn.operands
+            if len(ops) != 1 or ops[0].type != X.X86_OP_MEM or ops[0].size not in (4, 8) \
+                    or ops[0].mem.segment != X.X86_REG_INVALID:
+                return None
+            return ops[0].size, insn.op_str
+
+        def neutral(rva, insn):   # integer work that writes a register only and has no code address in it
+            ops = insn.operands
+            return insn.mnemonic in X87_SSE_NEUTRAL and ops and ops[0].type == X.X86_OP_REG \
+                and not any(o.type == X.X86_OP_MEM and o.mem.segment != X.X86_REG_INVALID for o in ops) \
+                and not (insn.imm_offset and rva + insn.imm_offset in self.pe.relocs)
+
+        n = 0
+        for i, rva in enumerate(order):
+            insn = self.insns[rva]
+            if insn.mnemonic != 'fld' or rva in self.x87:
+                continue
+            a = mem(insn)
+            if not a:
+                continue
+            seq, op, done = [rva], None, False
+            for r in order[i + 1:i + 12]:
+                prev = seq[-1]
+                if prev + self.insns[prev].size != r or r in targets or falls[r] != [prev]:
+                    break
+                ins = self.insns[r]
+                if op is None and ins.mnemonic in X87_SSE_OPS:
+                    b = mem(ins)
+                    if not b or b[0] != a[0]:
+                        break
+                    op = (r, ins.mnemonic, b[1]); seq.append(r); continue
+                if op is not None and ins.mnemonic == 'fstp':
+                    c = mem(ins)
+                    if c and c[0] == a[0]:
+                        seq.append(r); done = (r, c[1])
+                    break
+                if not neutral(r, ins):
+                    break
+                seq.append(r)
+            if not done:
+                continue
+            s = 'ss' if a[0] == 4 else 'sd'
+            self.x87[rva] = [f'mov{s} xmm15, {a[1]}']
+            base = X87_SSE_OPS[op[1]]
+            if op[1] in ('fsubr', 'fdivr'):
+                self.x87[op[0]] = [f'mov{s} xmm14, {op[2]}', f'{base}{s} xmm14, xmm15', 'movaps xmm15, xmm14']
+            else:
+                self.x87[op[0]] = [f'{base}{s} xmm15, {op[2]}']
+            self.x87[done[0]] = [f'mov{s} {done[1]}, xmm15']
+            n += 1
+        self.stats['x87_sse'] = n
+
     def emit_insn(self, rva, insn, nxt):
+        if rva in self.x87:
+            return self.x87[rva]
         m, ops = flow_mn(insn.mnemonic), insn.operands
         self.in_lea = m == 'lea'
         out = []
@@ -635,6 +718,7 @@ class Rewriter:
     def emit(self, out):
         pe = self.pe
         w = out.write
+        self.plan_x87_sse()
         w('# generated by pe2mac/rewrite.py - do not edit\n.intel_syntax noprefix\n.text\n.p2align 4\n')
         order = sorted(self.insns)
         for i, rva in enumerate(order):

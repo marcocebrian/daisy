@@ -115,6 +115,9 @@ def gui_mode(paths):
     if len(lack) >= 8: return True, f'{len(lack)} window or drawing functions the game runtime lacks'
     return False, (f'game runtime ({len(lack)} lacking: ' + ' '.join(lack) + ')') if lack else 'game runtime'
 
+AA_DEFAULT = None   # the game's FXAA rule for modules.c (pe2_aa_default), set by sage_fps_exe
+
+
 def sage_fps_exe(path, gamedir, datadir):
     """C&C 3 Tiberium Wars and Kane's Wrath (SAGE engine): the FPS patch in games/sage_fps (60 fps drawing, game logic
     unchanged) is baked into the exe. The loader builds the game's image from the exe in its folder when the game runs,
@@ -143,6 +146,7 @@ def sage_fps_exe(path, gamedir, datadir):
         if os.path.exists(out): os.remove(out)
         return target
     print(r.stdout.strip())
+    global AA_DEFAULT; AA_DEFAULT = 'game'    # C&C 3: FXAA only when its own anti-aliasing option asks for it
     if os.path.exists(target) and open(target, 'rb').read() == open(out, 'rb').read():
         os.remove(out); return target            # unchanged: keep its time (the rewrite is cached by it)
     if not datadir and not orig: shutil.copy2(path, path + '.orig')
@@ -202,6 +206,7 @@ def main():
         # the program's sub-folder (Windows separators, "" for the game folder itself) and its default arguments
         f.write(f'const char *pe2_program_dir = {cq(sub)};\n')
         f.write('const char *pe2_program_args[] = {' + ''.join(cq(a) + ', ' for a in args) + '0};\n')
+        f.write(f'const char *pe2_aa_default = {cq(AA_DEFAULT) if AA_DEFAULT else "0"};   /* d3d9 FXAA rule (PE2_AA wins) */\n')
         if args: print('arguments:', ' '.join(args))
     rt = os.path.join(HERE, 'runtime')
     gui, why = gui_mode([j[0] for j in jobs])
