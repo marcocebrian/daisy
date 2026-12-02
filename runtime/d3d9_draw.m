@@ -231,10 +231,23 @@ static id<MTLRenderPipelineState> pipeline_lookup(device *d, pkey *k, const elem
 static id<MTLRenderPipelineState> pipeline_make(device *d, pkey *k, NSData *key, const elem *el, int nel, res *vs, res *ps);
 /* the previous draw's key and pipeline: consecutive draws often share one, and the dictionary lookup (a key object
    and a hash of the whole key) is skipped then. Pipelines stay in d->pipes for the device's life, so it stays valid. */
+/* Then a direct-mapped table of recent keys (a word-wise hash, the whole key compared): a battle alternates a few dozen
+   pipelines draw after draw, and each NSData key and dictionary lookup is several Objective-C calls, dear under
+   Rosetta at 700 draws a frame. Draws come from one thread. */
+#define PTAB 1024
+static struct { device *d; pkey k; id<MTLRenderPipelineState> p; } g_ptab[PTAB];
+static uint32_t pkey_slot(const pkey *k) {
+    const uint64_t *w = (const uint64_t *)k; uint64_t h = 0x9e3779b97f4a7c15ull;
+    for (size_t i = 0; i < sizeof *k / 8; i++) { h ^= w[i]; h *= 0xff51afd7ed558ccdull; h ^= h >> 32; }
+    return (uint32_t)h & (PTAB - 1);
+}
 static id<MTLRenderPipelineState> pipeline(device *d, pkey *k, const elem *el, int nel, res *vs, res *ps) {
     static pkey last; static id<MTLRenderPipelineState> last_p; static device *last_d;
     if (last_d == d && !memcmp(&last, k, sizeof *k)) return last_p;
-    id<MTLRenderPipelineState> p = pipeline_lookup(d, k, el, nel, vs, ps);
+    uint32_t i = pkey_slot(k);
+    id<MTLRenderPipelineState> p;
+    if (g_ptab[i].d == d && !memcmp(&g_ptab[i].k, k, sizeof *k)) p = g_ptab[i].p;
+    else { p = pipeline_lookup(d, k, el, nel, vs, ps); g_ptab[i].d = d; memcpy(&g_ptab[i].k, k, sizeof *k); g_ptab[i].p = p; }
     memcpy(&last, k, sizeof *k); last_p = p; last_d = d;
     return p;
 }
@@ -313,6 +326,39 @@ static void pdesc_fill(pdesc *q, pkey *k, const elem *el, int nel, res *vs, cons
     }
     q->dsfmt = k->dsfmt; q->stfmt = k->stfmt; q->points = k->blend[9] != 0;
 }
+/* Compiled pipelines kept between runs: a Metal binary archive beside the learned list (learn/d3d9/pipelines.archive).
+   A pipeline found there is made without compiling; one that is not is compiled as before and added, and the archive is
+   written again a few seconds later (to a temporary file, then renamed). An archive made on another GPU or macOS
+   version does not open: DAISY starts an empty one. The lock covers every use of the archive. */
+static id<MTLBinaryArchive> g_arch; static pthread_mutex_t g_arch_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_arch_new, g_arch_hits; static _Atomic int g_arch_save_pending;
+static void arch_path(char *out, size_t n, const char *suffix) { snprintf(out, n, "%s/pipelines.archive%s", learn_dir(), suffix); }
+static void arch_open(id<MTLDevice> dev) {
+    if (g_arch || !learn_dir() || getenv("PE2_NO_ARCHIVE")) return;
+    char path[1100]; arch_path(path, sizeof path, "");
+    MTLBinaryArchiveDescriptor *ad = [MTLBinaryArchiveDescriptor new]; NSError *e = nil;
+    if (access(path, R_OK) == 0) {
+        ad.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        g_arch = [dev newBinaryArchiveWithDescriptor:ad error:&e];
+        if (!g_arch) fprintf(stderr, "d3d: pipeline archive not usable here (%s): starting a new one\n", e.localizedDescription.UTF8String);
+    }
+    if (!g_arch) { ad.url = nil; g_arch = [dev newBinaryArchiveWithDescriptor:ad error:&e]; }
+    [ad release];
+}
+static void arch_save(void) {
+    char path[1100], tmp[1110]; arch_path(path, sizeof path, ""); arch_path(tmp, sizeof tmp, ".tmp");
+    pthread_mutex_lock(&g_arch_lock);
+    int n = g_arch_new; NSError *e = nil;
+    if (n && [g_arch serializeToURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp]] error:&e] && rename(tmp, path) == 0) g_arch_new = 0;
+    else if (n) fprintf(stderr, "d3d: pipeline archive not saved: %s\n", e ? e.localizedDescription.UTF8String : "rename failed");
+    pthread_mutex_unlock(&g_arch_lock);
+    if (n && getenv("PE2_TRACE")) fprintf(stderr, "d3d: pipeline archive saved (%d new, %d made from it)\n", n, g_arch_hits);
+}
+static void arch_save_later(void) {
+    if (atomic_exchange(&g_arch_save_pending, 1)) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        atomic_store(&g_arch_save_pending, 0); arch_save(); });
+}
 static id<MTLRenderPipelineState> pdesc_make(id<MTLDevice> dev, const pdesc *q, id<MTLFunction> vf, id<MTLFunction> pf, NSError **err) {
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = vf; pd.fragmentFunction = pf;
@@ -333,7 +379,24 @@ static id<MTLRenderPipelineState> pdesc_make(id<MTLDevice> dev, const pdesc *q, 
     pd.depthAttachmentPixelFormat = (MTLPixelFormat)q->dsfmt;
     pd.stencilAttachmentPixelFormat = (MTLPixelFormat)q->stfmt;
     if (q->points) pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
-    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:pd error:err];
+    id<MTLRenderPipelineState> p = nil;
+    if (g_arch) {   /* compiled in an earlier run: no compiler */
+        pthread_mutex_lock(&g_arch_lock);
+        pd.binaryArchives = @[g_arch];
+        p = [dev newRenderPipelineStateWithDescriptor:pd options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+        if (p) g_arch_hits++;
+        pthread_mutex_unlock(&g_arch_lock);
+    }
+    if (!p) {
+        pd.binaryArchives = nil;
+        p = [dev newRenderPipelineStateWithDescriptor:pd error:err];
+        if (p && g_arch) {
+            pthread_mutex_lock(&g_arch_lock);
+            if ([g_arch addRenderPipelineFunctionsWithDescriptor:pd error:nil]) g_arch_new++;
+            pthread_mutex_unlock(&g_arch_lock);
+            arch_save_later();
+        }
+    }
     [pd release];
     return p;
 }
@@ -360,6 +423,7 @@ void d3d_warm_pipelines(device *d) {
     g_warm = [NSMutableDictionary new]; g_recorded = [NSMutableSet new];
     const char *dir = learn_dir(); if (!dir) return;
     load_library(d);
+    arch_open(d->dev);
     char path[1100]; snprintf(path, sizeof path, "%s/pipelines.bin", dir);
     NSData *all = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]]; if (!all) return;
     NSUInteger n = all.length / sizeof(pdesc); const pdesc *v = all.bytes; NSMutableArray *todo = [NSMutableArray array];
@@ -382,7 +446,8 @@ void d3d_warm_pipelines(device *d) {
             if (p) { pthread_mutex_lock(&g_warm_lock); if (!g_warm[qd]) g_warm[qd] = p; pthread_mutex_unlock(&g_warm_lock); [p release]; }
             atomic_fetch_sub(&g_warm_left, 1);
         } });
-        fprintf(stderr, "d3d: %lu recorded pipelines made in %.1f s\n", (unsigned long)total, CACurrentMediaTime() - t0);
+        fprintf(stderr, "d3d: %lu recorded pipelines made in %.1f s (%d from the archive)\n", (unsigned long)total, CACurrentMediaTime() - t0, g_arch_hits);
+        if (g_arch_new) arch_save();
         [todo release]; [dev release];
     });
 }

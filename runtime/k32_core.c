@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include <pthread/qos.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -289,6 +290,7 @@ NATIVE(kernel32, CreateThread, 6) {
     o->teb = pe2_new_teb(a[1]);
     uint32_t h = h_new(H_THREAD, o);
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1 << 20);
+    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INITIATED, 0);   /* the game's workers (sound, loading): not the efficiency cores */
     if (pthread_create(&o->th, &at, thread_main, o)) { h_close(h); set_last_error(8); return 0; }
     pthread_detach(o->th);
     uint32_t tid = (uint32_t)pthread_mach_thread_np(o->th);

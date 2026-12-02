@@ -1,3 +1,4 @@
+#include <pthread/qos.h>
 #include "w64.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,7 @@ static void *trun(void *p) { obj *o = p; g_self = o; w64_thread_attach(); reg(o)
 static uint64_t thr(void *f, void *arg, uint32_t *id, uint64_t stk, int susp) {
     obj *o = calloc(1, sizeof *o); o->susp = susp; o->kind = 1; o->f = f; o->arg = arg; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0);
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, stk < (1 << 20) ? 1 << 20 : (stk + 0xffff) & ~0xffffull); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INITIATED, 0);   /* the program's workers: not the efficiency cores */
     if (pthread_create(&o->t, &a, trun, o)) { free(o); return 0; }
     uint64_t t; pthread_threadid_np(o->t, &t); if (id) *id = (uint32_t)t; return (uint64_t)o; }
 uint64_t w64_thread(void *f, void *arg, uint32_t *id, uint64_t stk) { return thr(f, arg, id, stk, 0); }

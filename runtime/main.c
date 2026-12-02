@@ -28,6 +28,7 @@ static void start(int argc, char **argv) {
    works on the main thread only). The main thread waits until the loader has claimed the low address ranges, so
    nothing the system maps meanwhile lands where a module goes. */
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <dispatch/dispatch.h>
 void w64_main_loop(void);
 static int g_argc; static char **g_argv; static dispatch_semaphore_t g_ready;
@@ -39,6 +40,7 @@ static void *program(void *x) {
 int main(int argc, char **argv) {
     g_argc = argc; g_argv = argv; g_ready = dispatch_semaphore_create(0);
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64 << 20);
+    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INTERACTIVE, 0);   /* the game's frame loop: performance cores */
     if (pthread_create(&t, &at, program, 0)) { fprintf(stderr, "pe2: cannot start the program thread\n"); return 1; }
     dispatch_semaphore_wait(g_ready, DISPATCH_TIME_FOREVER);
     w64_main_loop();
