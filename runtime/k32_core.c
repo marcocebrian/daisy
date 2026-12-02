@@ -189,7 +189,8 @@ static pthread_mutex_t g_wl = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g
 typedef struct waiter { struct waiter *next; pthread_cond_t cv; uint32_t n; void *objs[64]; } waiter;
 static waiter *g_waiters;
 static void wake_obj(const void *o) {
-    for (waiter *w = g_waiters; w; w = w->next)
+    static int all = -1; if (all < 0) all = getenv("PE2_WAKE_ALL") != 0;   /* diagnostics: wake every waiter, as before */
+    for (waiter *w = g_waiters; w; w = w->next) if (all) pthread_cond_signal(&w->cv); else
         for (uint32_t i = 0; i < w->n; i++) if (w->objs[i] == o) { pthread_cond_signal(&w->cv); break; }
 }
 static void wake(void) { for (waiter *w = g_waiters; w; w = w->next) pthread_cond_signal(&w->cv); pthread_cond_broadcast(&g_wc); }
@@ -290,7 +291,7 @@ NATIVE(kernel32, CreateThread, 6) {
     o->teb = pe2_new_teb(a[1]);
     uint32_t h = h_new(H_THREAD, o);
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1 << 20);
-    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INITIATED, 0);   /* the game's workers (sound, loading): not the efficiency cores */
+    if (!getenv("PE2_QOS") || *getenv("PE2_QOS") != '0') pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INITIATED, 0);   /* the game's workers (sound, loading): not the efficiency cores; PE2_QOS=0 leaves them default */
     if (pthread_create(&o->th, &at, thread_main, o)) { h_close(h); set_last_error(8); return 0; }
     pthread_detach(o->th);
     uint32_t tid = (uint32_t)pthread_mach_thread_np(o->th);

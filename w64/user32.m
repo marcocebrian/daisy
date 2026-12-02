@@ -15,7 +15,6 @@ typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; uint32_t st
 #include <ctype.h>
 void *w64_native_fn(const char *, const char *); extern const w64_mod *w64_main; static const uint8_t *w_base(void) { return (const uint8_t *)(w64_main ? w64_main->base : 0); }
 static w64win *g_w[NWIN]; static int g_nw; static msg64 g_q[4096]; static uint32_t g_qr, g_qw; static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER; static int g_quit = -1; static uint8_t g_key[256]; static double g_mx, g_my; static int g_hide, g_raw; static w64win *g_focus;
-static volatile int g_mouse_known;   /* g_mx/g_my hold the pointer in the fullscreen mode's pixels (set by mouse events and SetCursorPos) */
 static struct { int32_t dx, dy; uint32_t btn, wheel, vk, scan, up, kind; } g_rawq[256]; static uint32_t g_rawn;
 #include "d9/keynames.h"
 #define U(n, r, ...) W64(user32, n, r, __VA_ARGS__)
@@ -136,7 +135,7 @@ static void events(int wait) {
             case NSEventTypeKeyUp: keyev(w, e.keyCode, 0, 0); fwd = 0; break;
             case NSEventTypeFlagsChanged: if ((e.modifierFlags & NSEventModifierFlagCommand) && (g_clip || g_hide) && !g_letgo) { g_letgo = 1; mouse_apply(); }   /* Command gives the pointer back */
                 { uint32_t vk = km[e.keyCode & 127][0]; if ((vk == 0x5b || vk == 0x5c) && (w->kid || w->menu || w->owner)) { int dn = (e.modifierFlags & NSEventModifierFlagCommand) != 0; g_key[0x11] = g_key[0xa2] = dn ? 0x80 : 0; post(w, dn ? 0x100 : 0x101, 0x11, 1 | 0x1dll << 16 | (dn ? 0 : 3ll << 30)); } else if (vk) keyev(w, e.keyCode, !g_key[vk], 0); break; }
-            case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; g_mouse_known = 1; pe2_w64_mouse(e.deltaX, e.deltaY, 0); { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) rawpush(0, ix, iy, 0, 0, 0, 0, 0); } mouse(w, 0x200, 0, 0, 0, 0); break;
+            case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; pe2_w64_mouse(e.deltaX, e.deltaY, 0); { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) rawpush(0, ix, iy, 0, 0, 0, 0, 0); } mouse(w, 0x200, 0, 0, 0, 0); break;
             case NSEventTypeLeftMouseDown: if (g_letgo) { g_letgo = 0; mouse_apply(); }   /* a click in the game takes it again */
                 g_mx = p.x; g_my = H - p.y; mouse(w, e.clickCount == 2 ? 0x203 : 0x201, 1, 1, 1, 0); break; case NSEventTypeLeftMouseUp: g_mx = p.x; g_my = H - p.y; mouse(w, 0x202, 1, 0, 2, 0); break;
             case NSEventTypeRightMouseDown: g_mx = p.x; g_my = H - p.y; mouse(w, 0x204, 2, 1, 4, 0); break; case NSEventTypeRightMouseUp: mouse(w, 0x205, 2, 0, 8, 0); break; case NSEventTypeOtherMouseDown: mouse(w, 0x207, 4, 1, 0x10, 0); break; case NSEventTypeOtherMouseUp: mouse(w, 0x208, 4, 0, 0x20, 0); break;
@@ -167,15 +166,11 @@ U(PostQuitMessage, void, int c) { g_quit_t = self(); g_quit = c; }
 U(GetAsyncKeyState, int16_t, int k) { pump(0); return g_key[k & 255] ? (int16_t)0x8000 : 0; }
 U(GetKeyState, int16_t, int k) { return g_key[k & 255] ? (int16_t)0x8000 : 0; }
 U(GetKeyboardState, int, uint8_t *o) { memcpy(o, g_key, 256); return 1; }
-U(GetCursorPos, int, int32_t *p) {
-    /* fullscreen: the position the last mouse event mapped (C&C 3 asks every frame; asking WindowServer and the main
-       thread each time cost about a tenth of its main thread) */
-    { w64win *f = g_fsw; if (f && f->fs && f->win && g_mouse_known) { p[0] = g_mx; p[1] = g_my; return 1; } }
-    NSPoint m = [NSEvent mouseLocation];
+U(GetCursorPos, int, int32_t *p) { NSPoint m = [NSEvent mouseLocation];
     w64win *f = g_fsw; if (f && f->fs && f->win) { __block NSPoint q; __block double H; on_main(^{ q = [f->win convertPointFromScreen:m]; H = 0; fs_map(f, &q, &H); }); p[0] = q.x; p[1] = H - q.y; return 1; }   /* the display is the mode */
     p[0] = m.x; p[1] = w64_screen().height - m.y; return 1; }
 U(SetCursorPos, int, int x, int y) { { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1;
-    w64win *f = g_fsw; if (f && f->fs && f->win) { g_mx = x; g_my = y; on_main(^{ double s, ox, oy; fs_scale(f, &s, &ox, &oy); NSRect fr = f->win.frame; double SH = NSScreen.screens.firstObject.frame.size.height;
+    w64win *f = g_fsw; if (f && f->fs && f->win) { on_main(^{ double s, ox, oy; fs_scale(f, &s, &ox, &oy); NSRect fr = f->win.frame; double SH = NSScreen.screens.firstObject.frame.size.height;
         CGWarpMouseCursorPosition(CGPointMake(fr.origin.x + ox + x * s, SH - (fr.origin.y + oy + (f->rh - y) * s))); }); return 1; }
     CGWarpMouseCursorPosition(CGPointMake(x, y)); return 1; }
 U(ShowCursor, int, int s) { static int c; c += s ? 1 : -1; int h = c < 0; if (h != g_hide) { g_hide = h; on_main(^{ mouse_apply(); }); } return c; }

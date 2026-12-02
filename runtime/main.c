@@ -40,7 +40,7 @@ static void *program(void *x) {
 int main(int argc, char **argv) {
     g_argc = argc; g_argv = argv; g_ready = dispatch_semaphore_create(0);
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64 << 20);
-    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INTERACTIVE, 0);   /* the game's frame loop: performance cores */
+    if (!getenv("PE2_QOS") || *getenv("PE2_QOS") != '0') pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INTERACTIVE, 0);   /* the game's frame loop: performance cores (PE2_QOS=0: default) */
     if (pthread_create(&t, &at, program, 0)) { fprintf(stderr, "pe2: cannot start the program thread\n"); return 1; }
     dispatch_semaphore_wait(g_ready, DISPATCH_TIME_FOREVER);
     w64_main_loop();
