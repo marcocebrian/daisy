@@ -138,7 +138,7 @@ static id<MTLBlitCommandEncoder> blit_enc(device *d) {
     d->blit = [[d->cmd blitCommandEncoder] retain];
     return d->blit;
 }
-_Atomic uint32_t pe2_commits, pe2_commits_query;   /* command buffers committed (frame-rate line) */
+_Atomic uint32_t pe2_commits, pe2_commits_query, pe2_upk[6];   /* command buffers committed (frame-rate line) */
 void cmd_commit(device *d, int wait) {
     enc_end(d);
     if (d->upcmd) { [d->upblit endEncoding]; [d->upblit release]; d->upblit = nil; [d->upcmd commit]; [d->upcmd release]; d->upcmd = nil; pe2_commits++; }
@@ -296,6 +296,12 @@ static void upload_sub_rect_(device *d, res *t, uint32_t l, uint32_t face, const
        is updated in order inside it, as before. */
     id<MTLBlitCommandEncoder> be;
     cmd_begin(d);
+    {   /* PE2_TRACE: what kinds of textures are uploaded (the "upload kinds" line): dynamic or not, pool, size */
+        extern _Atomic uint32_t pe2_upk[6];
+        pe2_upk[(t->usage & 0x200) ? 0 : 1]++;                  /* D3DUSAGE_DYNAMIC or not */
+        pe2_upk[t->pool == 1 ? 2 : 3]++;                        /* D3DPOOL_MANAGED or other */
+        pe2_upk[size <= 65536 ? 4 : 5]++;                       /* small (<= 64 KB) or large */
+    }
     if (t->use_seq != d->submit) {
         if (!d->upcmd) { d->upcmd = [[d->q commandBuffer] retain]; d->upblit = [[d->upcmd blitCommandEncoder] retain]; }
         be = d->upblit; d->n_preup++;
@@ -655,6 +661,8 @@ static uint32_t present(device *d) {
           if (dt > d->t_maxframe) d->t_maxframe = dt; if (dt > 0.045) d->n_slowframe++; }
         if (!g_t0) g_t0 = now;
         static int stats = -1; if (stats < 0) stats = getenv("PE2_TRACE") || getenv("PE2_STATS");   /* the 5 s line: traced runs only */
+        if (now - g_t0 >= 5.0 && stats) fprintf(stderr, "d3d: upload kinds: dynamic %u other %u | managed %u other pools %u | small %u large %u\n",
+            atomic_exchange(&pe2_upk[0], 0), atomic_exchange(&pe2_upk[1], 0), atomic_exchange(&pe2_upk[2], 0), atomic_exchange(&pe2_upk[3], 0), atomic_exchange(&pe2_upk[4], 0), atomic_exchange(&pe2_upk[5], 0));
         if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, gpu busy %.0f ms, commits %u (%u for queries), new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, atomic_exchange(&pe2_gpu_us, 0) / 1000.0, atomic_exchange(&pe2_commits, 0), atomic_exchange(&pe2_commits_query, 0), d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
