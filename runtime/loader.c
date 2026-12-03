@@ -111,7 +111,8 @@ uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
     static int pre = -1; if (pre < 0) pre = getenv("PE2_TRACE_PRE") != 0;   /* also name the call before it runs (a call that crashes) */
     if (pre) fprintf(stderr, "[%u] > %s\n", *teb32(TEB_TID), g_nat[idx].name);
     uint64_t r = g_nat[idx].fn(args);
-    fprintf(stderr, "[%u] %s(%#x, %#x, %#x, %#x) = %#llx\n", *teb32(TEB_TID), g_nat[idx].name, args[0], args[1], args[2], args[3], r);
+    fprintf(stderr, "[%u] %s(%#x, %#x, %#x, %#x) = %#llx from %#x\n", *teb32(TEB_TID), g_nat[idx].name, args[0], args[1], args[2], args[3], r, args[-1]);
+    fflush(stderr);
     return r;
 }
 
@@ -763,10 +764,12 @@ fixres pe2_fix_target(uint32_t orig, uint64_t from) {
         fprintf(stderr, "pe2: indirect branch to %#x (from %#llx, %s), which has no rewritten code\n", orig, (unsigned long long)from, where);
         fflush(stderr); _exit(73);
     }
+#if defined(__x86_64__)   /* arm64 has no glue.s: its dispatcher keeps its own block map (runtime/arm64/glue.c) */
     if (!t) {   /* module code (static): glue.s fixtarget's cache answers the next branch here without this call */
         extern uint64_t pe2_ftc[4096];
         __atomic_store_n(&pe2_ftc[(orig >> 4) & 0xfff], (uint64_t)neu << 32 | orig, __ATOMIC_RELAXED);
     }
+#endif
     return (fixres){neu, 0};
 }
 uint64_t pe2_callback(uint32_t orig, const uint32_t *args, uint32_t n) {
@@ -983,3 +986,12 @@ uint32_t pe2_module_bases(uint32_t *out, uint32_t max) {
 int pe2_module_info(uint32_t base, uint32_t *size, uint32_t *entry) {
     module *m = mod_by_base(base); if (!m) return 0; *size = m->size; *entry = m->entry_rva ? m->base + m->entry_rva : 0; return 1;
 }
+
+#if defined(__x86_64__)
+/* Direct3D 9's CreateDevice without FPU_PRESERVE: the calling thread's x87 at 24 bits, round to nearest. The
+   program's x87 code runs on this thread's own x87 (Rosetta keeps the control word, precision included). */
+void pe2_fpu_single(void) {
+    uint16_t cw; __asm__ volatile("fnstcw %0" : "=m"(cw)); cw &= (uint16_t)~0xf00u; __asm__ volatile("fldcw %0" : : "m"(cw));
+    if (getenv("PE2_TRACE")) fprintf(stderr, "pe2: x87 control word %#x (Direct3D: single precision)\n", cw);
+}
+#endif

@@ -69,13 +69,21 @@ def one_a64(job):
     if r.returncode:
         return f'LIFT FAILED {path}\n{r.stderr[-3000:]}'
     cs = sorted(os.path.join(d, f) for f in os.listdir(d) if f.startswith(pfx + '_') and f.endswith('.c'))
+    # the shards compile in parallel: one clang per core, at most one per 2 GB of memory (a big shard's clang peaks
+    # near 1 GB). One after another, Kane's Wrath's 133 shards took 8 minutes on one core of twelve.
+    from concurrent.futures import ThreadPoolExecutor
+    try: mem = int(subprocess.run(['/usr/sbin/sysctl', '-n', 'hw.memsize'], capture_output=True, text=True).stdout)
+    except ValueError: mem = 8 << 30
+    par = max(1, min(os.cpu_count() or 4, mem // (2 << 30)))
+    def cc(c):
+        return c, subprocess.run(CC_A64 + ['-O2', '-w', '-fno-strict-aliasing', '-I', os.path.join(HERE, 'runtime', 'arm64'), '-I', os.path.join(HERE, 'runtime'), '-I', d, '-c', c, '-o', c[:-2] + '.o'],
+                                 capture_output=True, text=True)
     objs = []
-    for c in cs:
-        k = subprocess.run(CC_A64 + ['-O2', '-w', '-fno-strict-aliasing', '-I', os.path.join(HERE, 'runtime', 'arm64'), '-I', os.path.join(HERE, 'runtime'), '-I', d, '-c', c, '-o', c[:-2] + '.o'],
-                           capture_output=True, text=True)
-        if k.returncode:
-            return f'COMPILE FAILED {c}\n{k.stderr[:3000]}'
-        objs.append(c[:-2] + '.o')
+    with ThreadPoolExecutor(max_workers=par) as ex:
+        for c, k in ex.map(cc, cs):
+            if k.returncode:
+                return f'COMPILE FAILED {c}\n{k.stderr[:3000]}'
+            objs.append(c[:-2] + '.o')
     k = subprocess.run(CC_A64 + ['-r', '-nostdlib', '-o', o] + objs, capture_output=True, text=True)
     if k.returncode:
         return f'COMBINE FAILED {path}\n{k.stderr[:3000]}'

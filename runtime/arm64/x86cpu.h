@@ -45,6 +45,13 @@ typedef struct cpu {
     uint32_t idf;                  /* EFLAGS ID (bit 21) as popf last wrote it: MinGW code flips it to prove cpuid
                                       exists (SDL2 saw no cpuid, so no SSE2 and no audio converters) */
     xmm_t yh[NXMM];                /* upper halves of the ymm registers (AVX); x[] holds the lower halves */
+    /* shadow return stack (lift_a64.py rs_push / ret): a call notes its return address and the host function of the
+       block there; a ret whose address matches the newest note goes straight to it instead of through a64_go's
+       lookup. Only a prediction: an address that does not match (longjmp, exceptions, a callback's sentinel) takes
+       the lookup as before */
+    uint32_t rsn;
+    uint32_t rs_g[64];
+    void (*rs_f[64])(struct cpu *);
 } cpu_t;
 
 enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
@@ -280,16 +287,55 @@ static inline double x87_scale(double x, double y) {
    the x87 rounds the significand with its own wide exponent, and the store to a double rounds again into the denormal
    range. A double operation rounds once, which can differ by one unit in the last place; scaling the operation into
    the normal range and back rounds twice, as the x87 does. Only a denormal result takes the slow path. */
+/* x87 precision control (control word bits 8-9). 0 = a 24-bit significand: fadd, fsub, fmul, fdiv (every form) and
+   fsqrt round their result to 24 bits, with the x87's own wide exponent (a value beyond float range stays finite).
+   Games set it so every machine computes the same simulation (lockstep multiplayer, replays): the result here must
+   be the x87's bit for bit. The double result is rounded once more to 24 bits; that is exact except when the double
+   lies exactly halfway between two floats, where the exact error's sign (e: two-sum or the fma remainder) decides,
+   as rounding the exact value once would. 53 and 64 bits stay doubles. */
+static inline double x87_r24(double r, double e) {
+    if (__builtin_expect(r != r || r == 0 || isinf(r), 0)) return r;
+    int ex = 0; double ar = fabs(r);
+    if (__builtin_expect(ar < 0x1p-126 || ar > 0x1.fffffep127, 0)) { frexp(r, &ex); r = ldexp(r, -ex); }   /* exact */
+    float f = (float)r; double d = r - (double)f;
+    if (d != 0 && e != 0) {
+        float g = nextafterf(f, d > 0 ? INFINITY : -INFINITY);
+        if (d + d == (double)g - (double)f && (e > 0) == (d > 0)) f = g;
+    }
+    return ex ? ldexp((double)f, ex) : (double)f;
+}
+#define X87_PC24(fcw) __builtin_expect(((fcw) & 0x300) == 0, 0)
+static inline double x87_add(uint16_t fcw, double a, double b) {
+    double s = a + b;
+    if (X87_PC24(fcw)) { double bb = s - a, e = (a - (s - bb)) + (b - bb); return x87_r24(s, e); }
+    return s;
+}
+static inline double x87_sub(uint16_t fcw, double a, double b) { return X87_PC24(fcw) ? x87_add(fcw, a, -b) : a - b; }
 static inline double x87_mul(uint16_t fcw, double a, double b) {
     double r = a * b;
+    if (X87_PC24(fcw)) {
+        if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0)) {   /* the x87 keeps it normal; the store makes it denormal */
+            double a2 = a * 0x1p600, r2 = a2 * b; return ldexp(x87_r24(r2, fma(a2, b, -r2)), -600); }
+        return x87_r24(r, fma(a, b, -r)); }
     if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0) && (fcw >> 8 & 3) == 2) r = ((a * 0x1p600) * b) * 0x1p-600;
     return r;
 }
 static inline double x87_div(uint16_t fcw, double a, double b) {
     double r = a / b;
+    if (X87_PC24(fcw)) {
+        if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0)) { double a2 = a * 0x1p600; r = a2 / b; double m = fma(-r, b, a2);
+            return ldexp(x87_r24(r, m == 0 || m != m ? 0.0 : (m > 0) == (b > 0) ? 1.0 : -1.0), -600); }
+        double m = fma(-r, b, a); return x87_r24(r, m == 0 || m != m ? 0.0 : (m > 0) == (b > 0) ? 1.0 : -1.0); }
     if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0) && (fcw >> 8 & 3) == 2) r = ((a * 0x1p600) / b) * 0x1p-600;
     return r;
 }
+static inline double sse_sqrt(double a);
+static inline double x87_sqrt(uint16_t fcw, double a) {
+    double r = sse_sqrt(a);
+    if (X87_PC24(fcw)) { double m = fma(-r, r, a); return x87_r24(r, m == 0 || m != m ? 0.0 : m); }
+    return r;
+}
+void a64_fcw_note(uint16_t fcw);   /* PE2_TRACE: each control word the program loads, once */
 static inline float  sse_sqrtf(float a)  { return sse_fixf(sqrtf(a), a, 0.0f); }
 static inline double sse_sqrt(double a)  { return sse_fix(sqrt(a), a, 0.0); }
 /* rcp/rsqrt: an input at or below the smallest normal counts as 0 (an infinity of its sign comes back), and a result

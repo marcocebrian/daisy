@@ -13,9 +13,7 @@ if [ -n "$DAISY_ARCH" ]; then ARCH="$DAISY_ARCH"
 elif [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH=arm64
 else ARCH=x86_64; fi
 A64="$ARCH"; PARCH="${DAISY_ARCH:-x86_64}"
-# 32-bit games stay x86-64 (Rosetta) unless DAISY_ARCH asks: the native arm64 build of a 32-bit game has not run a
-# real game yet, and C&C 3's baked edits and the speed work (SSE terrain ray, x87 to SSE) are measured on x86-64
-ARCH32="${DAISY_ARCH:-x86_64}"
+ARCH32="$ARCH"   # 32-bit games too: native on Apple silicon
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
 # the app goes where Mac software goes, so Launchpad and Spotlight list it; the program's own files (game data,
 # saves it writes, learned shaders) stay in Application Support, named by Contents/Resources/daisy-root

@@ -78,10 +78,12 @@ static void reserve_region(void) {
 #define MAX_ALLOC 0x7fff0000u
 static volatile uint64_t g_pages_used;   /* bytes of the low heap handed out (pages_alloc minus pages_free) */
 uint64_t pe2_low_used(void) { return g_pages_used; }
+static uint32_t drain_dirty_locked(void);
 static uint32_t pages_alloc_locked(uint32_t size) {
     if (!g_free) reserve_region();
     if (size == 0 || size > MAX_ALLOC) return 0;
     size = (size + 0xfff) & ~0xfffu;
+    for (int pass = 0; pass < 2; pass++, drain_dirty_locked())
     for (uint32_t i = 0; i < g_nfree; i++)
         if (g_free[i].len >= size) {
             uint32_t a = g_free[i].start;
@@ -112,11 +114,7 @@ void pages_zero(uint32_t addr, uint32_t size) {
     } else memset(P(addr), 0, size);
 }
 
-void pages_free(uint32_t addr, uint32_t size) {
-    if (!size || size > MAX_ALLOC || addr < PE2_HEAP_LO || addr + size > PE2_HEAP_HI || addr + size < addr) return;
-    size = (size + 0xfff) & ~0xfffu;
-    pages_zero(addr, size);   /* so the next pages_alloc hands out zeroed memory */
-    pthread_mutex_lock(&g_lock);
+static void free_insert_locked(uint32_t addr, uint32_t size) {   /* g_lock held */
     g_pages_used -= size;
     uint32_t i = 0;
     while (i < g_nfree && g_free[i].start < addr) i++;
@@ -131,7 +129,56 @@ void pages_free(uint32_t addr, uint32_t size) {
         g_free[i - 1].len += g_free[i].len;
         memmove(g_free + i, g_free + i + 1, (g_nfree - i - 1) * sizeof(range)); g_nfree--;
     }
-    pthread_mutex_unlock(&g_lock);
+}
+
+/* Freed pages are zeroed (pages_zero: a remap, a system call) on a thread of their own and only then go back to the
+   free list. Done in pages_free on the caller's thread, it was a fifth of C&C 3's main thread in a big battle: the
+   game makes and releases textures all the time, and Direct3D gives back their CPU copies at each Present. Until a
+   range is zeroed it is not handed out; an allocation that finds nothing zeroes the waiting ranges itself. */
+static range *g_dirty; static uint32_t g_ndirty, g_capdirty;
+static pthread_mutex_t g_dirty_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_dirty_cv = PTHREAD_COND_INITIALIZER;
+static int take_dirty(range *r) {   /* g_dirty_lock held */
+    if (!g_ndirty) return 0;
+    *r = g_dirty[--g_ndirty]; return 1;
+}
+static void *zeroer(void *u) {
+    (void)u; pthread_setname_np("daisy.pages");
+    for (;;) {
+        range r;
+        pthread_mutex_lock(&g_dirty_lock);
+        while (!take_dirty(&r)) pthread_cond_wait(&g_dirty_cv, &g_dirty_lock);
+        pthread_mutex_unlock(&g_dirty_lock);
+        pages_zero(r.start, r.len);
+        pthread_mutex_lock(&g_lock); free_insert_locked(r.start, r.len); pthread_mutex_unlock(&g_lock);
+    }
+    return 0;
+}
+static void zeroer_start(void) {
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_set_qos_class_np(&at, QOS_CLASS_UTILITY, 0);
+    if (pthread_create(&t, &at, zeroer, 0)) g_capdirty = (uint32_t)-1;   /* no thread: zero in place */
+    pthread_attr_destroy(&at);
+}
+static uint32_t drain_dirty_locked(void) {   /* g_lock held: zero what still waits, here */
+    uint32_t n = 0; range r;
+    for (;;) {
+        pthread_mutex_lock(&g_dirty_lock); int got = take_dirty(&r); pthread_mutex_unlock(&g_dirty_lock);
+        if (!got) return n;
+        pages_zero(r.start, r.len); free_insert_locked(r.start, r.len); n++;
+    }
+}
+void pages_free(uint32_t addr, uint32_t size) {
+    if (!size || size > MAX_ALLOC || addr < PE2_HEAP_LO || addr + size > PE2_HEAP_HI || addr + size < addr) return;
+    size = (size + 0xfff) & ~0xfffu;
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, zeroer_start);
+    if (g_capdirty == (uint32_t)-1) {   /* no zeroing thread */
+        pages_zero(addr, size); pthread_mutex_lock(&g_lock); free_insert_locked(addr, size); pthread_mutex_unlock(&g_lock); return;
+    }
+    pthread_mutex_lock(&g_dirty_lock);
+    if (g_ndirty == g_capdirty) { g_capdirty = g_capdirty ? 2 * g_capdirty : 256; g_dirty = realloc(g_dirty, sizeof(range) * g_capdirty); }
+    g_dirty[g_ndirty++] = (range){addr, size};
+    pthread_cond_signal(&g_dirty_cv);
+    pthread_mutex_unlock(&g_dirty_lock);
 }
 
 /* size classes: 16-byte header {u32 size; u32 cls; u64 magic-ish}; class LARGE = own pages */

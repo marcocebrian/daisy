@@ -15,6 +15,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,7 +92,9 @@ uint32_t pe2_a32_bad(const void *p) {
 
 /* ---------------------------------------------------------------- the block map */
 typedef void (*blk_fn)(cpu_t *);
-static uint32_t *g_keys; static blk_fn *g_fns; static uint64_t g_cap;
+/* the block table: key and function side by side (16 bytes), so a lookup touches one cache line, not two */
+typedef struct { uint64_t key; blk_fn fn; } slot_t;
+static slot_t *g_tab; static uint64_t g_cap;
 static const pe2_entry **g_byfn; static uint64_t g_nbyfn;     /* every block sorted by host address: crash reports */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 
@@ -103,20 +106,20 @@ static void map_init(void) {
     uint64_t n = 0;
     for (const pe2_modreg *r = pe2_modules; r->name; r++) n += r->desc->count;
     g_cap = 1024; while (g_cap < 2 * n) g_cap <<= 1;
-    g_keys = calloc(g_cap, 4); g_fns = calloc(g_cap, sizeof *g_fns);
+    g_tab = calloc(g_cap, sizeof *g_tab);
     g_byfn = malloc((n + 1) * sizeof *g_byfn);
     for (const pe2_modreg *r = pe2_modules; r->name; r++)
         for (uint32_t i = 0; i < r->desc->count; i++) {
             const pe2_entry *e = &r->desc->map[i];
             uint64_t k = hash32(e->orig) & (g_cap - 1);
-            while (g_fns[k] && g_keys[k] != e->orig) k = (k + 1) & (g_cap - 1);
-            g_keys[k] = e->orig; g_fns[k] = (blk_fn)(uintptr_t)e->neu; g_byfn[g_nbyfn++] = e;
+            while (g_tab[k].fn && g_tab[k].key != e->orig) k = (k + 1) & (g_cap - 1);
+            g_tab[k].key = e->orig; g_tab[k].fn = (blk_fn)(uintptr_t)e->neu; g_byfn[g_nbyfn++] = e;
         }
     qsort(g_byfn, g_nbyfn, sizeof *g_byfn, byfn_cmp);
 }
 static inline blk_fn lookup(uint32_t a) {
     uint64_t k = hash32(a) & (g_cap - 1);
-    for (;;) { blk_fn f = g_fns[k]; if (!f || g_keys[k] == a) return f; k = (k + 1) & (g_cap - 1); }
+    for (;;) { const slot_t *e = &g_tab[k]; if (!e->fn || e->key == a) return e->fn; k = (k + 1) & (g_cap - 1); }
 }
 /* the guest block a host pc is in (the nearest block start below it) */
 static uint32_t guest_of_pc(uint64_t pc) {
@@ -179,13 +182,35 @@ static uint32_t call_native(cpu_t *c, uint32_t t) {
     return ret;
 }
 
+/* PE2_WATCH=addr,addr: log each time a dispatch reaches one of these guest addresses (a virtual or indirect call,
+   a return), with the return address on the stack and ecx; debugging only */
+static uint32_t g_watch[8]; static int g_nwatch = -1;
+static void watch_init(void) {
+    const char *e = getenv("PE2_WATCH"); int n = 0;
+    while (e && *e && n < 8) { char *end; g_watch[n++] = (uint32_t)strtoul(e, &end, 16); e = *end ? end + 1 : end; }
+    g_nwatch = n;
+}
+static void watch_hit(cpu_t *c, uint32_t t) {
+    for (int i = 0; i < g_nwatch; i++) if (g_watch[i] == t) {
+        uint8_t *M = pe2_mem; uint32_t esp = (uint32_t)c->r[ESP];
+        fprintf(stderr, "pe2: watch %#x from %#x ecx=%#x\n", t, LD32(M, esp), (uint32_t)c->r[ECX]); fflush(stderr);
+    }
+}
 void a64_go(cpu_t *c) {
     uint32_t t = c->eip;
+    if (__builtin_expect(g_nwatch != 0, 0)) { if (g_nwatch < 0) watch_init(); if (g_nwatch) watch_hit(c, t); }
     for (;;) {
         blk_fn f = lookup(t);
         if (f) MUSTTAIL return f(c);
         if (t == SENTINEL) return;                        /* the end of a native -> guest call */
-        if (t - PE2_STUBS < STUB_END) { t = call_native(c, t); continue; }
+        if (t - PE2_STUBS < STUB_END) {
+            t = call_native(c, t);
+            /* a native returns here, not through a lifted ret: its call's note on the shadow return stack goes too
+               (left there, every later ret would meet it first and miss) */
+            uint32_t rk = (c->rsn - 1) & 63;
+            if (c->rs_g[rk] == t) { blk_fn rf = c->rs_f[rk]; c->rsn--; MUSTTAIL return rf(c); }
+            continue;
+        }
         /* not a block start: a thunk the program built (Delphi, ATL), or a target that was never found as code */
         fixres r = pe2_fix_target(t, 0);
         if (r.ecx >> 32) c->r[ECX] = (uint32_t)r.ecx;
@@ -263,8 +288,9 @@ void a64_cpuid(cpu_t *c) {
     uint32_t leaf = c->r[EAX];
     if (leaf == 0) { c->r[EAX] = 1; c->r[EBX] = 0x756e6547; c->r[EDX] = 0x49656e69; c->r[ECX] = 0x6c65746e; return; }   /* GenuineIntel */
     if (leaf == 1) {
-        /* family 6; fpu tsc cx8 cmov mmx fxsr sse sse2: what the lifter runs */
-        c->r[EAX] = 0x000306a9; c->r[EBX] = 0x00010800; c->r[ECX] = 0; c->r[EDX] = 0x07808111; return;
+        /* family 6; fpu tsc cx8 cmov fxsr sse sse2: what the lifter runs. MMX is not offered: the lifter has no MMX
+           instructions, and a program that sees the bit takes its MMX path (Kane's Wrath stopped at emms) */
+        c->r[EAX] = 0x000306a9; c->r[EBX] = 0x00010800; c->r[ECX] = 0; c->r[EDX] = 0x07008111; return;
     }
     c->r[EAX] = c->r[EBX] = c->r[ECX] = c->r[EDX] = 0;
 }
@@ -282,4 +308,20 @@ void a64_crash_report(int sig, siginfo_t *si, void *uc_) {
     if (g) fprintf(stderr, "pe2: in the lifted block at guest address %#x\n", g);
     else { Dl_info di; if (dladdr((void *)(uintptr_t)pc, &di) && di.dli_sname) fprintf(stderr, "pe2: in %s\n", di.dli_sname); }
     if (t_cpu) dump(t_cpu);    /* the registers as of the last block exit */
+}
+
+/* PE2_TRACE: each x87 control word the program loads, the first time (precision control decides whether the
+   simulation matches other machines: x87_r24 in x86cpu.h) */
+void a64_fcw_note(uint16_t fcw) {
+    static _Atomic uint8_t seen[8192]; static int on = -1;
+    if (__builtin_expect(atomic_load_explicit(&seen[fcw >> 3], memory_order_relaxed) >> (fcw & 7) & 1, 1)) return;
+    atomic_fetch_or(&seen[fcw >> 3], (uint8_t)(1u << (fcw & 7)));
+    if (on < 0) on = getenv("PE2_TRACE") != 0;
+    if (on) fprintf(stderr, "pe2: x87 control word %#x (precision %s)\n", fcw, (fcw & 0x300) == 0 ? "24-bit" : (fcw & 0x300) == 0x200 ? "53-bit" : "64-bit");
+}
+
+/* Direct3D 9's CreateDevice without FPU_PRESERVE: the calling thread's x87 at 24 bits, round to nearest */
+void pe2_fpu_single(void) {
+    if (!t_cpu) return;
+    t_cpu->fcw &= (uint16_t)~0xf00u; a64_fcw_note(t_cpu->fcw);
 }

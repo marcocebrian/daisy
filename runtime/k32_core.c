@@ -216,6 +216,14 @@ NATIVE(kernel32, InterlockedExchangeAdd, 2) { return (uint32_t)atomic_fetch_add(
 NATIVE(kernel32, InterlockedCompareExchange, 3) {
     int32_t exp = a[2]; atomic_compare_exchange_strong((_Atomic int32_t *)P(a[0]), &exp, (int32_t)a[1]); return (uint32_t)exp;
 }
+/* a spin-wait hint: x86 pause, arm64 yield */
+static inline void cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#else
+    __asm__ volatile("yield");
+#endif
+}
 
 /* ---------------- critical sections: struct {DebugInfo, LockCount, RecursionCount, OwningThread, LockSemaphore, SpinCount} ---------------- */
 /* cs[4] (LockSemaphore) holds 0x80000000 | index of a native recursive mutex; deleted indices are reused */
@@ -258,7 +266,7 @@ NATIVE(kernel32, DeleteCriticalSection, 1) {
    sleep and wake-up through the kernel cost far more (C&C 3's threads meet on a few locks every frame). Up to 128
    tries, then the usual blocking lock; an uncontended or recursive enter takes the lock on the first try as before. */
 static void cs_lock(pthread_mutex_t *m) {
-    for (int i = 0; i < 128; i++) { if (!pthread_mutex_trylock(m)) return; __builtin_ia32_pause(); }
+    for (int i = 0; i < 128; i++) { if (!pthread_mutex_trylock(m)) return; cpu_relax(); }
     pthread_mutex_lock(m);
 }
 NATIVE(kernel32, EnterCriticalSection, 1) {
@@ -658,6 +666,12 @@ NATIVE(kernel32, LoadLibraryW, 1) { char *n = w2u(P(a[0])); uint32_t h = n && *n
 NATIVE(kernel32, FreeLibrary, 1) { return pe2_free_library(a[0]); }
 NATIVE(kernel32, DisableThreadLibraryCalls, 1) { return 1; }
 NATIVE(kernel32, GetProcAddress, 2) {
+    /* The Visual C++ 2005/2008 runtime checks at start-up that it was loaded through its WinSxS manifest: it looks up
+       FindActCtxSectionStringW and, when that exists, requires a manifest entry and a WinSxS path, else it stops the
+       program with R6034 ("an attempt to load the C runtime library incorrectly", Kane's Wrath with its own msvcr80).
+       Asked for by name, the function is missing, as on a Windows without side-by-side assemblies, and the runtime
+       skips the check; a program importing it still gets it. */
+    if (a[1] >> 16 && !strcmp((const char *)P(a[1]), "FindActCtxSectionStringW")) { set_last_error(127); return 0; }
     uint32_t r = a[1] >> 16 ? pe2_get_proc(a[0], P(a[1]), 0) : pe2_get_proc(a[0], 0, a[1]);
     if (!r) {
         const char *mn = pe2_module_name(a[0]) ? pe2_module_name(a[0]) : "?", *fn = a[1] >> 16 ? (char *)P(a[1]) : "#ord";

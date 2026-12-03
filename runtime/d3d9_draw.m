@@ -228,6 +228,9 @@ void d3d_harvest_shader(res *sh) {
     vlink none = {0}; learn(name, sh->info.ps ? 1 : 0, &k, &none, 0, sh->code, sh->ncode);
 }
 static id<MTLRenderPipelineState> pipeline_lookup(device *d, pkey *k, const elem *el, int nel, res *vs, res *ps);
+/* pipelines made ahead (warm-up) or in the background, by their description (pipeline_make, d3d_warm_pipelines) */
+static pthread_mutex_t g_warm_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary *g_warm;        /* NSData(pdesc) -> pipeline, or NSNull when it could not be made */
 static id<MTLRenderPipelineState> pipeline_make(device *d, pkey *k, NSData *key, const elem *el, int nel, res *vs, res *ps);
 /* the previous draw's key and pipeline: consecutive draws often share one, and the dictionary lookup (a key object
    and a hash of the whole key) is skipped then. Pipelines stay in d->pipes for the device's life, so it stays valid. */
@@ -247,13 +250,19 @@ static id<MTLRenderPipelineState> pipeline(device *d, pkey *k, const elem *el, i
     uint32_t i = pkey_slot(k);
     id<MTLRenderPipelineState> p;
     if (g_ptab[i].d == d && !memcmp(&g_ptab[i].k, k, sizeof *k)) p = g_ptab[i].p;
-    else { p = pipeline_lookup(d, k, el, nel, vs, ps); g_ptab[i].d = d; memcpy(&g_ptab[i].k, k, sizeof *k); g_ptab[i].p = p; }
+    else { p = pipeline_lookup(d, k, el, nel, vs, ps); if (!p) return nil;   /* missing, or still being made: asked again next draw */
+           g_ptab[i].d = d; memcpy(&g_ptab[i].k, k, sizeof *k); g_ptab[i].p = p; }
     memcpy(&last, k, sizeof *k); last_p = p; last_d = d;
     return p;
 }
 static id<MTLRenderPipelineState> pipeline_lookup(device *d, pkey *k, const elem *el, int nel, res *vs, res *ps) {
     NSData *key = [NSData dataWithBytes:k length:sizeof *k];
     id<MTLRenderPipelineState> p = d->pipes[key];
+    if (p && [(id)p isKindOfClass:[NSData class]]) {   /* being made in the background (pipeline_make): ready yet? */
+        pthread_mutex_lock(&g_warm_lock); id w = [g_warm[(NSData *)p] retain]; pthread_mutex_unlock(&g_warm_lock);
+        if (!w) return nil;
+        d->pipes[key] = w; [w release]; p = d->pipes[key];
+    }
     if (p) return (id)p == (id)[NSNull null] ? nil : p;
     double t0 = CACurrentMediaTime(); d->n_pipe++;
     p = pipeline_make(d, k, key, el, nel, vs, ps);
@@ -276,8 +285,6 @@ typedef struct {
     uint32_t dsfmt, stfmt; uint32_t points;
 } pdesc;
 #define PDESC_MAGIC 0x31445050u   /* "PPD1" */
-static pthread_mutex_t g_warm_lock = PTHREAD_MUTEX_INITIALIZER;
-static NSMutableDictionary *g_warm;        /* NSData(pdesc) -> pipeline, or NSNull when it could not be made */
 static NSMutableSet *g_recorded;           /* descriptions already in pipelines.bin */
 static _Atomic int g_warm_left;
 
@@ -492,6 +499,28 @@ static id<MTLRenderPipelineState> pipeline_make(device *d, pkey *k, NSData *key,
     id<MTLFunction> vf = vs ? shader_function(d, vs, &k->vk, ps) : ff_function(&k->ff, &link, 0);
     id<MTLFunction> pf = ps ? shader_function(d, ps, &k->pk, 0) : ff_function(&k->ff, &link, 1);
     if (!vf || !pf) { [vf release]; [pf release]; d->pipes[key] = [NSNull null]; return nil; }
+    /* A pipeline the program meets for the first time is compiled by the system: 50-200 ms on the main thread, a hitch
+       C&C 3 answers by lowering its game speed for many seconds (its frame rate adapts to the average of the last 64
+       frames). A draw to the back buffer is redrawn next frame, so its pipeline is made on another thread and the
+       draw is left out until it is ready (a frame or two). A draw into a texture may be made once and kept: it
+       waits, as before. PE2_PIPE_SYNC=1: every pipeline waits (as before). */
+    static int sync = -1; if (sync < 0) sync = getenv("PE2_PIPE_SYNC") != 0;
+    if (!sync && d->rt[0] == d->bb) {
+        pthread_mutex_lock(&g_warm_lock); if (!g_warm) g_warm = [NSMutableDictionary new]; pthread_mutex_unlock(&g_warm_lock);
+        pdesc *qc = malloc(sizeof q); memcpy(qc, &q, sizeof q);
+        id<MTLDevice> dev = [d->dev retain]; [qd retain];
+        uint32_t vid = vs ? vs->sh_id : 0, pid = ps ? ps->sh_id : 0;
+        static dispatch_queue_t qq; if (!qq) qq = dispatch_queue_create("daisy.pipelines", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0));
+        dispatch_async(qq, ^{ @autoreleasepool {
+            NSError *e2 = nil; id<MTLRenderPipelineState> p2 = pdesc_make(dev, qc, vf, pf, &e2);
+            if (!p2) { static int shown2; if (shown2++ < 6) fprintf(stderr, "d3d: pipeline failed (vs %u ps %u): %s\n", vid, pid, e2.localizedDescription.UTF8String); }
+            else pdesc_record(qc, qd);
+            pthread_mutex_lock(&g_warm_lock); if (!g_warm[qd]) g_warm[qd] = p2 ? (id)p2 : (id)[NSNull null]; pthread_mutex_unlock(&g_warm_lock);
+            [p2 release]; [vf release]; [pf release]; [dev release]; [qd release]; free(qc);
+        } });
+        d->pipes[key] = qd; d->n_pipe_async++;
+        return nil;
+    }
     NSError *e = nil;
     p = pdesc_make(d->dev, &q, vf, pf, &e);
     [vf release]; [pf release];

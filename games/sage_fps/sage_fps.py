@@ -138,7 +138,7 @@ def compile_hooks(layout, fps, pe):
     open(os.path.join(out, 'baked_layout.h'), 'w').write(baked_header(layout, fps, pe))
     objs = []
     srcs = ('upstream/game_patches.c', 'upstream/runtime.c', 'i686/daisy_glue.c') if fps != 30 else ()
-    for src in srcs + ('i686/camera.c', 'i686/terrain_ray.c'):
+    for src in srcs + ('i686/camera.c', 'i686/terrain_ray.c', 'i686/frame_average.c'):
         o = os.path.join(out, os.path.basename(src)[:-2] + '.obj')
         r = subprocess.run(['clang'] + CFLAGS + ['-I', out, '-I', os.path.join(HERE, 'i686'), '-I', os.path.join(HERE, 'shim'),
                             '-I', os.path.join(HERE, 'upstream'), '-c', os.path.join(HERE, src), '-o', o],

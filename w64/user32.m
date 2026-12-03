@@ -48,7 +48,7 @@ static int64_t wsend(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { if (!w ||
 - (BOOL)windowShouldClose:(id)s { post(w, 0x10, 0, 0); return NO; }
 - (void)windowDidBecomeKey:(id)n { void w64_bar(w64win *); w64_bar(w); post(w, 0x7fe0, 0, 0); }
 - (void)quitw:(id)s { post(w, 0x10, 0, 0); }
-- (void)windowDidResignKey:(id)n { memset(g_key, 0, 256); post(w, 6, 0, 0); if (![NSApp isActive]) post(w, 0x1c, 0, 0); }
+- (void)windowDidResignKey:(id)n { memset(g_key, 0, 256); if (getenv("PE2_ALWAYS_ACTIVE")) return; post(w, 6, 0, 0); if (![NSApp isActive]) post(w, 0x1c, 0, 0); }
 - (void)moved { if (w->fs) return;   /* exclusive fullscreen: the window is the display at the mode's size, not its Mac frame (in points) */
     NSRect c = [w->win contentRectForFrameRect:w->win.frame]; int x = c.origin.x, y = w64_screen().height - c.origin.y - c.size.height; post(w, 0x7fe1, (uint64_t)(uint32_t)x << 32 | (uint32_t)y, (int64_t)((uint64_t)(uint32_t)(int)c.size.width << 32 | (uint32_t)(int)c.size.height)); }
 - (void)windowDidResize:(id)n { [self moved]; }
@@ -92,7 +92,9 @@ static void mouse_watch(void) {   /* main thread, once */
        follow the program going to the background and coming back (Command-Tab, another Space), whatever the key window
        did. Sent only from the window becoming key, it could be missed on the way back: C&C 3 reset its device and then
        drew nothing, waiting to be told it was active again */
-    [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; mouse_apply();
+    [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n;
+        if (getenv("PE2_ALWAYS_ACTIVE")) return;     /* unattended test runs: the program keeps running as if in front */
+        mouse_apply();
         w64win *f = fs_window(); if (getenv("PE2_TRACE")) fprintf(stderr, "w64: application inactive%s\n", f ? " (fullscreen window told)" : "");
         /* and, as Windows does with an exclusive-fullscreen window whose program goes to the background, it is
            minimised (IsIconic, WM_SIZE SIZE_MINIMIZED) and restored on the way back; the Mac window itself stays. Games

@@ -22,7 +22,10 @@
 extern uint8_t *pe2_mem;
 extern uint64_t pe2_img_lo, pe2_img_hi;
 uint32_t pe2_a32_bad(const void *p);
-#define P(x)   ((void *)(pe2_mem + (uint32_t)(x)))
+/* guest 0 is NULL, as on x86-64: the Windows API code tests and passes null pointers through P() (strtok_s with an
+   empty context faulted at the window's base in Kane's Wrath) */
+static inline void *pe2_p(uint32_t x) { return x ? (void *)(pe2_mem + x) : (void *)0; }
+#define P(x)   pe2_p((uint32_t)(x))
 static inline uint32_t pe2_a32(const void *p) {
     uint64_t a = (uint64_t)(uintptr_t)p;
     if (a - (uint64_t)(uintptr_t)pe2_mem < 0x100000000ull) return (uint32_t)a;

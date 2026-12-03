@@ -409,10 +409,16 @@ static int aa_wanted(device *d) {
     const char *e = getenv("PE2_AA"); if (!e && &pe2_aa_default) e = pe2_aa_default;
     return d3d_aa_choice(e, d->pp[4], pe2_d3d_ms_queried);
 }
+void pe2_fpu_single(void) __attribute__((weak));   /* 32-bit runtimes only */
 COM(IDirect3D9, CreateDevice, 7) {
+    /* Without D3DCREATE_FPU_PRESERVE (2), Direct3D 9 puts the calling thread's x87 into single precision, round to
+       nearest, as on Windows. C&C 3 and Kane's Wrath create their device so: their simulation runs at 24 bits on
+       Windows, and every machine of a network game or replay must compute the same bits (a game left at 64 or 53
+       bits desyncs against one at 24). */
+    if (!(a[4] & 2) && pe2_fpu_single) pe2_fpu_single();
     @autoreleasepool {
         uint32_t ppv[14]; gp ph = pp_in(ppv, P(a[5])); uint32_t *pp = ppv;
-        fprintf(stderr, "d3d: CreateDevice %ux%u fmt %u windowed %u depth %u/%u ms %u/%u\n", pp[0], pp[1], pp[2], pp[8], pp[9], pp[10], pp[4], pp[5]);
+        fprintf(stderr, "d3d: CreateDevice %ux%u fmt %u windowed %u depth %u/%u ms %u/%u behaviour %#x\n", pp[0], pp[1], pp[2], pp[8], pp[9], pp[10], pp[4], pp[5], a[4]);
         device *d = calloc(1, sizeof *d); g_dev = d;
         d->dev = MTLCreateSystemDefaultDevice(); d->q = [d->dev newCommandQueue];
         memcpy(d->pp, pp, 56); d->hwnd = ph ? ph : a[3];
@@ -458,7 +464,9 @@ static uint32_t dev_state(device *d) {
        makes them again only through this cycle (answering "not lost" while it was merely covered crashed it). Coming
        back to the fullscreen window's Space activates the program again (w64/win.h), as switching to a fullscreen
        game does on Windows; without that it stayed lost and drew nothing. */
-    if (!NSApp.isActive) { if (!g_lost && getenv("PE2_TRACE")) fprintf(stderr, "d3d: device lost (program inactive)\n"); g_lost = 1; return D3DERR_DEVICELOST; }
+    /* PE2_ALWAYS_ACTIVE=1: never lost (unattended test runs: a locked Mac activates no program) */
+    static int always = -1; if (always < 0) always = getenv("PE2_ALWAYS_ACTIVE") != 0;
+    if (!NSApp.isActive && !always) { if (!g_lost && getenv("PE2_TRACE")) fprintf(stderr, "d3d: device lost (program inactive)\n"); g_lost = 1; return D3DERR_DEVICELOST; }
     return g_lost ? D3DERR_DEVICENOTRESET : D3D_OK;
 }
 COM(IDirect3DDevice9, TestCooperativeLevel, 1) { return dev_state(g_dev); }
@@ -669,7 +677,7 @@ static uint32_t present(device *d) {
         static int stats = -1; if (stats < 0) stats = getenv("PE2_TRACE") || getenv("PE2_STATS");   /* the 5 s line: traced runs only */
         if (now - g_t0 >= 5.0 && stats) fprintf(stderr, "d3d: upload kinds: dynamic %u other %u | managed %u other pools %u | small %u large %u\n",
             atomic_exchange(&pe2_upk[0], 0), atomic_exchange(&pe2_upk[1], 0), atomic_exchange(&pe2_upk[2], 0), atomic_exchange(&pe2_upk[3], 0), atomic_exchange(&pe2_upk[4], 0), atomic_exchange(&pe2_upk[5], 0));
-        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, gpu busy %.0f ms, commits %u (%u for queries), new pipelines %llu (%.0f ms, %llu made ahead), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, atomic_exchange(&pe2_gpu_us, 0) / 1000.0, atomic_exchange(&pe2_commits, 0), atomic_exchange(&pe2_commits_query, 0), d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        if (now - g_t0 >= 5.0) { if (stats) { extern uint64_t pe2_low_used(void); fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, %llu uploads (%llu MB), low memory %llu MB, passes/frame %llu, upload breaks %llu, ahead %llu, gpu waits %llu (%.0f ms), waiting for frames %.0f ms, waiting for a drawable %.0f ms, gpu busy %.0f ms, commits %u (%u for queries), new pipelines %llu (%.0f ms, %llu made ahead, %llu in the background), uploads %.0f ms, draws %.0f ms, longest frame %.0f ms, frames over 45 ms %llu\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), g_up_n, g_up_bytes >> 20, pe2_low_used() >> 20, d->n_pass / (g_frames ? g_frames : 1), d->n_break, d->n_preup, d->n_wait, d->t_wait * 1000, d->t_sem * 1000, g_t_drawable * 1000, atomic_exchange(&pe2_gpu_us, 0) / 1000.0, atomic_exchange(&pe2_commits, 0), atomic_exchange(&pe2_commits_query, 0), d->n_pipe, d->t_pipe * 1000, d->n_warm_hit, d->n_pipe_async, d->t_up * 1000, d->t_draw * 1000, d->t_maxframe * 1000, d->n_slowframe); d->t_maxframe = 0; d->n_slowframe = 0; d->n_pass = d->n_break = d->n_preup = d->n_wait = d->n_pipe = d->n_warm_hit = d->n_pipe_async = 0; d->t_wait = d->t_sem = d->t_pipe = d->t_up = d->t_draw = 0; g_t_drawable = 0; } g_up_n = g_up_bytes = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();
@@ -919,11 +927,12 @@ static void blit_copy_f(device *d, res *src, const int32_t *sr, res *dst, const 
     if (st->fi->mtl != dt->fi->mtl) { static int warned2; if (!warned2++) fprintf(stderr, "d3d: copy between formats %#x -> %#x skipped\n", st->fmt, dt->fmt); return; }
     if (sx + w > src->w) w = src->w - sx; if (sy + h > src->h) h = src->h - sy;
     if (dx + w > dst->w) w = dst->w - dx; if (dy + h > dst->h) h = dst->h - dy;
-    enc_end(d); cmd_begin(d); gpu_use(d, st); gpu_use(d, dt);
-    id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
+    /* the shared blit pass (blit_enc): copies and uploads in a row share one encoder until the next draw. Each new
+       Metal blit encoder costs a large allocation in the driver that the system clears (madvise): with one per
+       StretchRect that was a fifth of C&C 3's main thread in a big battle */
+    id<MTLBlitCommandEncoder> be = blit_enc(d); gpu_use(d, st); gpu_use(d, dt);
     [be copyFromTexture:st->tex sourceSlice:src->face sourceLevel:src->level sourceOrigin:MTLOriginMake(sx, sy, 0) sourceSize:MTLSizeMake(w, h, 1)
               toTexture:dt->tex destinationSlice:dst->face destinationLevel:dst->level destinationOrigin:MTLOriginMake(dx, dy, 0)];
-    [be endEncoding];
     dt->gpu_dirty = 1;
 }
 COM(IDirect3DDevice9, StretchRect, 6) { @autoreleasepool { DEV; blit_copy_f(d, R(a[1]), a[2] ? P(a[2]) : 0, R(a[3]), a[4] ? P(a[4]) : 0, a[5]); return 0; } }

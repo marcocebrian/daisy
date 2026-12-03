@@ -49,6 +49,10 @@ CF = 'f_cf(fop, fres, fa, fb, fcf)'
 SEGS = ('cs', 'ds', 'es', 'ss', 'fs', 'gs')
 
 
+def type_of(u):
+    return {'b': 'uint8_t', 'w': 'uint16_t', 'd': 'uint32_t', 'q': 'uint64_t'}[u]
+
+
 class Unlifted(Exception):
     pass
 
@@ -164,7 +168,7 @@ class Lifter:
         for rva, i in ins.items():
             m = flow_mn(i.mnemonic)
             nxt = rva + i.size
-            if m in JCC or m in LOOPS or m in ('jecxz', 'jrcxz', 'jmp', 'call'):
+            if m in JCC or m in LOOPS or m in ('jecxz', 'jcxz', 'jrcxz', 'jmp', 'call'):
                 op = i.operands[0]
                 if op.type == X.X86_OP_IMM and op.imm - pe.base in ins:
                     L.add(op.imm - pe.base)
@@ -322,6 +326,11 @@ class Lifter:
     def go_ind(self, target):
         return [f'c->eip = {target};', self.SYNC, 'MUSTTAIL return a64_go(c);']
 
+    def rs_push(self, nxt):
+        """a call's note on the shadow return stack (cpu_t rs_*): its return address and that block's function"""
+        if self.bits != 32 or nxt not in self.blocks or os.environ.get('DAISY_NO_RSTACK'): return []
+        return [f'{{ uint32_t rk = c->rsn++ & 63; c->rs_g[rk] = {self.gaddr(nxt)}; c->rs_f[rk] = {self.B(nxt)}; }}']
+
     def push(self, v):
         W = self.W
         return [f'{{ {self.T} pv = {v}; {self.SP} -= {W}; ST{8 * W}(M, {self.SP}, pv); }}']
@@ -341,16 +350,20 @@ class Lifter:
         self.cur = i
         if m in ('int3', 'hlt', 'int', 'ud2', 'int1', 'into', 'syscall', 'sysenter') or (self.bits == 32 and m in UNSUPPORTED):
             return self.trap(rva, 0), True
-        if self.bits == 32 and i.prefix[3] == 0x67:
+        if self.bits == 32 and i.prefix[3] == 0x67 and m != 'jcxz':   # jcxz is jecxz with the 16-bit address size
             raise Unlifted('16-bit addressing')
+        # MMX: any instruction on an mm register, emms, and cvtpi2ps from memory (an MMX conversion with no mm operand)
+        if m in ('emms', 'cvtpi2ps') or any(op.type == X.X86_OP_REG and self.rname(op).startswith('mm') for op in ops):
+            return self.mmx(i, ops), False
         W, SP, CX = self.W, self.SP, self.CX
         # control flow
-        if m in JCC or m in ('jecxz', 'jrcxz') or m in LOOPS:
+        if m in JCC or m in ('jecxz', 'jrcxz', 'jcxz') or m in LOOPS:
             t = ops[0].imm - base
             if t not in self.rw.insns:
                 return self.trap(rva, 1), True
             cx = CX if m != 'jecxz' or self.bits == 32 else '(uint32_t)' + CX
             if m in ('jecxz', 'jrcxz'): cond = f'{cx} == 0'
+            elif m == 'jcxz': cond = f'(uint16_t){CX} == 0'
             elif m == 'loop': cond = f'--{CX} != 0'
             elif m == 'loope': cond = f'--{CX} != 0 && f_zf(fop, fres)'
             elif m == 'loopne': cond = f'--{CX} != 0 && !f_zf(fop, fres)'
@@ -370,14 +383,17 @@ class Lifter:
                 t = ops[0].imm - base
                 if t not in self.rw.insns and t not in self.rw.import_targets:
                     return self.trap(rva, 1), True
-                return self.push(self.gaddr(nxt)) + self.goto(t), True
+                return self.push(self.gaddr(nxt)) + self.rs_push(nxt) + self.goto(t), True
             if ops[0].type == X.X86_OP_MEM and ops[0].size in (6, 10):
                 return self.trap(rva, 2), True
             # the target is read before the stack pointer moves ("call [esp + 4]" reads the old one)
-            return [f'{{ {self.T} t = {self.rd(ops[0], W)};'] + self.push(self.gaddr(nxt)) + self.go_ind('t') + ['}'], True
+            return [f'{{ {self.T} t = {self.rd(ops[0], W)};'] + self.push(self.gaddr(nxt)) + self.rs_push(nxt) + self.go_ind('t') + ['}'], True
         if m == 'ret':
             n = ops[0].imm if ops else 0
-            return [f'{{ {self.T} t = LD{8 * W}(M, {SP}); {SP} += {W + n}u;'] + self.go_ind('t') + ['}'], True
+            pred = [] if self.bits != 32 or os.environ.get('DAISY_NO_RSTACK') else [
+                '{ uint32_t rk = (c->rsn - 1) & 63;',
+                'if (__builtin_expect(c->rs_g[rk] == (uint32_t)t, 1)) { void (*rf)(cpu_t *) = c->rs_f[rk]; c->rsn--;', self.SYNC, 'MUSTTAIL return rf(c); } }']
+            return [f'{{ {self.T} t = LD{8 * W}(M, {SP}); {SP} += {W + n}u;'] + pred + self.go_ind('t') + ['}'], True
         # capstone names a locked instruction "lock add" (and "xacquire lock add" with an HLE hint, which only
         # hints): the handler is the plain one, which reads the prefix itself to make the access atomic
         for pre in ('xacquire ', 'xrelease ', 'lock '):
@@ -906,12 +922,12 @@ class Lifter:
         else:
             dst, src = 'ST(0)', f'ST({self.reg(o[0].reg)[3]})'
         x, y = (src, dst) if rev else (dst, src)
-        e = f'x87_mul(c->fcw, {x}, {y})' if opn == '*' else f'x87_div(c->fcw, {x}, {y})' if opn == '/' else f'{x} {opn} {y}'
+        e = {'*': 'x87_mul', '/': 'x87_div', '+': 'x87_add', '-': 'x87_sub'}[opn] + f'(c->fcw, {x}, {y})'
         return [f'{{ double v = {e}; {dst} = v; }}'] + (['fpop(c);'] if pop else [])
 
     def i_fchs(self, i, o): return ['ST(0) = -ST(0);']
     def i_fabs(self, i, o): return ['ST(0) = fabs(ST(0));']
-    def i_fsqrt(self, i, o): return ['ST(0) = sse_sqrt(ST(0));']   # x86's NaN for the root of a negative
+    def i_fsqrt(self, i, o): return ['ST(0) = x87_sqrt(c->fcw, ST(0));']   # x86's NaN for the root of a negative
     def i_fsin(self, i, o): return ['ST(0) = sin(ST(0)); c->fsw &= ~0x400;']
     def i_fcos(self, i, o): return ['ST(0) = cos(ST(0)); c->fsw &= ~0x400;']
     def i_fsincos(self, i, o): return ['{ double v = ST(0); ST(0) = sin(v); fpush(c, cos(v)); c->fsw &= ~0x400; }']
@@ -972,7 +988,7 @@ class Lifter:
 
     def i_fnstcw(self, i, o): return [f'ST16(M, {self.ea(o[0])}, c->fcw);']
     i_fstcw = i_fnstcw
-    def i_fldcw(self, i, o): return [f'c->fcw = LD16(M, {self.ea(o[0])});']
+    def i_fldcw(self, i, o): return [f'c->fcw = LD16(M, {self.ea(o[0])}); a64_fcw_note(c->fcw);']
     def i_fnclex(self, i, o): return ['c->fsw &= 0x4700u;']
     i_fclex = i_fnclex
     def i_fninit(self, i, o): return ['c->fcw = 0x37f; c->fsw = 0; c->top = 0; memset(c->ftag, 1, 8);']
@@ -1009,6 +1025,115 @@ class Lifter:
         return self.fenv(i, o, False) + [f'{{ {self.A} ea = {a} + 28; for (int k = 0; k < 8; k++) ST(k) = f80_load(MEM(ea + 10 * k)); }}']
 
     # ---------- SSE ----------
+    # ---------- MMX ----------
+    # The eight 64-bit MMX registers live in cpu_t.mm (apart from x87: programs do not mix them). Each instruction is
+    # plain C on the lanes of an xmm_t's low half, as the SSE instructions are. Kane's Wrath uses ~70 (movq, movd,
+    # pxor, pcmpeqb, paddw/d, punpckhdq, movdq2q, cvtpi2ps, cvtps2pi): without them it stopped at its first movq.
+    MMX_LANES = {'b': ('b', 'sb', 8), 'w': ('w', 'sw', 4), 'd': ('d', 'sd', 2), 'q': ('q', 'sq', 1)}
+
+    def is_mm(self, op):
+        return op.type == X.X86_OP_REG and self.rname(op).startswith('mm')
+
+    def mmr(self, op):
+        return f'c->mm[{self.rname(op)[2:]}]'
+
+    def mm_src(self, op):
+        """C expression of a 64-bit MMX source: an mm register or 8 bytes of memory"""
+        if self.is_mm(op): return self.mmr(op)
+        if op.type == X.X86_OP_MEM: return f'LD64(M, {self.ea(op)})'
+        raise Unlifted(f'mmx source {self.rname(op)}')
+
+    def mmx(self, i, o):
+        mn = i.mnemonic
+        if mn == 'emms': return []
+        if mn == 'movq':
+            if o[0].type == X.X86_OP_MEM: return [f'ST64(M, {self.ea(o[0])}, {self.mmr(o[1])});']
+            if self.is_mm(o[0]): return [f'{self.mmr(o[0])} = {self.mm_src(o[1])};']
+            raise Unlifted('movq form')
+        if mn == 'movntq': return [f'ST64(M, {self.ea(o[0])}, {self.mmr(o[1])});']   # a non-temporal store is a store
+        if mn == 'movd':
+            if self.is_mm(o[0]): return [f'{self.mmr(o[0])} = (uint32_t){self.rd(o[1])};']
+            return [self.wr(o[0], f'(uint32_t){self.mmr(o[1])}')]
+        if mn == 'movdq2q': return [f'{self.mmr(o[0])} = {self.xr(o[1])}.q[0];']
+        if mn == 'movq2dq': return [f'{{ xmm_t v = {{0}}; v.q[0] = {self.mmr(o[1])}; {self.xr(o[0])} = v; }}']
+        if mn == 'cvtpi2ps':      # xmm lanes 0-1 from the two int32 of an mm register or memory; lanes 2-3 kept
+            x = self.xr(o[0])
+            return [f'{{ xmm_t s_; s_.q[0] = {self.mm_src(o[1])}; {x}.f[0] = (float)s_.sd[0]; {x}.f[1] = (float)s_.sd[1]; }}']
+        if mn in ('cvtps2pi', 'cvttps2pi'):
+            t = int(mn == 'cvttps2pi')
+            src = f'{self.xr(o[1])}.q[0]' if o[1].type == X.X86_OP_REG else f'LD64(M, {self.ea(o[1])})'
+            return [f'{{ xmm_t s_, d_; s_.q[0] = {src}; for (int k = 0; k < 2; k++) d_.sd[k] = cvt_i32(s_.f[k], {t}, c->mxcsr); {self.mmr(o[0])} = d_.q[0]; }}']
+        if mn == 'pextrw' and self.is_mm(o[1]):
+            return [self.wr(o[0], f'(uint32_t)(uint16_t)({self.mmr(o[1])} >> {16 * (o[2].imm & 3)})')]
+        if mn == 'pmovmskb' and self.is_mm(o[1]):
+            return [f'{{ xmm_t a_; a_.q[0] = {self.mmr(o[1])}; uint32_t m_ = 0; for (int k = 0; k < 8; k++) m_ |= (uint32_t)(a_.b[k] >> 7) << k; ' + self.wr(o[0], 'm_') + ' }']
+        if mn == 'pinsrw' and self.is_mm(o[0]):
+            sh = 16 * (o[2].imm & 3); d = self.mmr(o[0])
+            return [f'{d} = ({d} & ~(0xffffull << {sh})) | (uint64_t)(uint16_t){self.rd(o[1])} << {sh};']
+        if not self.is_mm(o[0]): raise Unlifted(f'mmx {mn}')
+        d = self.mmr(o[0])
+        logic = {'pxor': '{d} ^ {s}', 'pand': '{d} & {s}', 'por': '{d} | {s}', 'pandn': '~{d} & {s}'}
+        if mn in logic:
+            return [f'{d} = ' + logic[mn].format(d=d, s=self.mm_src(o[1])) + ';']
+        import re
+        m = re.fullmatch(r'p(add|sub|cmpeq|cmpgt)([bwdq])', mn) or re.fullmatch(r'p(mullw)()', mn)
+        if m:
+            op, ln = m.group(1), m.group(2) or 'w'
+            u, sg, n = self.MMX_LANES[ln]
+            expr = {'add': f'a_.{u}[k] + b_.{u}[k]', 'sub': f'a_.{u}[k] - b_.{u}[k]',
+                    'cmpeq': f'a_.{u}[k] == b_.{u}[k] ? -1 : 0', 'cmpgt': f'a_.{sg}[k] > b_.{sg}[k] ? -1 : 0',
+                    'mullw': 'a_.sw[k] * b_.sw[k]'}[op]
+            return [f'{{ xmm_t a_, b_, r_; a_.q[0] = {d}; b_.q[0] = {self.mm_src(o[1])}; '
+                    f'for (int k = 0; k < {n}; k++) r_.{u}[k] = ({type_of(u)})({expr}); {d} = r_.q[0]; }}']
+        m = re.fullmatch(r'punpck([lh])(bw|wd|dq)', mn)
+        if m:
+            u, _, n = self.MMX_LANES[m.group(2)[0]]; h = n // 2 if m.group(1) == 'h' else 0
+            return [f'{{ xmm_t a_, b_, r_; a_.q[0] = {d}; b_.q[0] = {self.mm_src(o[1])}; '
+                    f'for (int k = 0; k < {n // 2}; k++) {{ r_.{u}[2 * k] = a_.{u}[{h} + k]; r_.{u}[2 * k + 1] = b_.{u}[{h} + k]; }} {d} = r_.q[0]; }}']
+        m = re.fullmatch(r'ps(ll|rl|ra)([wdq])', mn)
+        if m and not (m.group(1) == 'ra' and m.group(2) == 'q'):
+            kind, ln = m.group(1), m.group(2)
+            u, sg, n = self.MMX_LANES[ln]; bits = {'w': 16, 'd': 32, 'q': 64}[ln]
+            cnt = str(o[1].imm) if o[1].type == X.X86_OP_IMM else self.mm_src(o[1])
+            if kind == 'ra': body = f'r_.{sg}[k] = a_.{sg}[k] >> (n_ > {bits - 1} ? {bits - 1} : n_);'
+            else:
+                sh = '<<' if kind == 'll' else '>>'
+                body = f'r_.{u}[k] = n_ > {bits - 1} ? 0 : a_.{u}[k] {sh} n_;'
+            return [f'{{ xmm_t a_, r_; uint64_t n_ = {cnt}; a_.q[0] = {d}; for (int k = 0; k < {n}; k++) {body} {d} = r_.q[0]; }}']
+        # the rest of MMX and its SSE integer additions, on 64 bits (Kane's Wrath: packuswb, pmaddwd, paddsw, pmulhw)
+        s_ = self.mm_src(o[1]) if len(o) > 1 and o[1].type != X.X86_OP_IMM else None
+        def lanes(body, n, pre=''):
+            return [f'{{ xmm_t a_, b_, r_; a_.q[0] = {d}; b_.q[0] = {s_}; r_.q[0] = 0; {pre}for (int k = 0; k < {n}; k++) {{ {body} }} {d} = r_.q[0]; }}']
+        sat = {'sb': ('-128', '127', 'int8_t'), 'ub': ('0', '255', 'uint8_t'), 'sw': ('-32768', '32767', 'int16_t'), 'uw': ('0', '65535', 'uint16_t')}
+        def clamp(v, kind):
+            lo, hi, t = sat[kind]; return f'({t})({v} < {lo} ? {lo} : {v} > {hi} ? {hi} : {v})'
+        m = re.fullmatch(r'p(add|sub)(us|s)([bw])', mn)
+        if m:
+            op = '+' if m.group(1) == 'add' else '-'; ln = m.group(3); u = m.group(2) == 'us'
+            src = ('b' if ln == 'b' else 'w') if u else ('sb' if ln == 'b' else 'sw')
+            kind = ('u' if u else 's') + ln; n = 8 if ln == 'b' else 4; dst = 'b' if ln == 'b' else 'w'
+            return lanes(f'int v = (int)a_.{src}[k] {op} (int)b_.{src}[k]; r_.{dst}[k] = {clamp("v", kind)};', n)
+        if mn in ('packuswb', 'packsswb'):
+            kind = 'ub' if mn == 'packuswb' else 'sb'
+            return lanes(f'int v = a_.sw[k], w = b_.sw[k]; r_.b[k] = {clamp("v", kind)}; r_.b[4 + k] = {clamp("w", kind)};', 4)
+        if mn == 'packssdw':
+            return lanes(f'int64_t v = a_.sd[k], w = b_.sd[k]; r_.w[k] = {clamp("v", "sw")}; r_.w[2 + k] = {clamp("w", "sw")};', 2)
+        if mn == 'pmulhw': return lanes('r_.w[k] = (uint16_t)(((int32_t)a_.sw[k] * b_.sw[k]) >> 16);', 4)
+        if mn == 'pmulhuw': return lanes('r_.w[k] = (uint16_t)(((uint32_t)a_.w[k] * b_.w[k]) >> 16);', 4)
+        if mn == 'pmuludq': return [f'{d} = (uint64_t)(uint32_t){d} * (uint32_t){s_};']
+        if mn == 'pmaddwd': return lanes('r_.sd[k] = (int32_t)((int64_t)a_.sw[2 * k] * b_.sw[2 * k] + (int64_t)a_.sw[2 * k + 1] * b_.sw[2 * k + 1]);', 2)
+        mm_ = {'pmaxsw': ('sw', 'w', '>', 4), 'pminsw': ('sw', 'w', '<', 4), 'pmaxub': ('b', 'b', '>', 8), 'pminub': ('b', 'b', '<', 8)}
+        if mn in mm_:
+            f, t, cmp, n = mm_[mn]; return lanes(f'r_.{t}[k] = a_.{f}[k] {cmp} b_.{f}[k] ? a_.{f}[k] : b_.{f}[k];', n)
+        if mn in ('pavgb', 'pavgw'):
+            f, n = ('b', 8) if mn == 'pavgb' else ('w', 4); return lanes(f'r_.{f}[k] = (a_.{f}[k] + b_.{f}[k] + 1) >> 1;', n)
+        if mn == 'psadbw':
+            return [f'{{ xmm_t a_, b_; a_.q[0] = {d}; b_.q[0] = {s_}; uint32_t t_ = 0; for (int k = 0; k < 8; k++) t_ += a_.b[k] > b_.b[k] ? a_.b[k] - b_.b[k] : b_.b[k] - a_.b[k]; {d} = t_; }}']
+        if mn == 'pshufw':
+            k = o[2].imm
+            return [f'{{ xmm_t b_, r_; b_.q[0] = {self.mm_src(o[1])}; ' + ' '.join(f'r_.w[{j}] = b_.w[{(k >> (2 * j)) & 3}];' for j in range(4)) + f' {d} = r_.q[0]; }}']
+        raise Unlifted(f'mmx {mn}')
+
     def xsrc(self, op, size=16):
         """(prelude, C name of an xmm_t holding the operand)"""
         if op.type == X.X86_OP_REG:
@@ -1510,7 +1635,7 @@ class Lifter:
     @staticmethod
     def flow(i):
         m = flow_mn(i.mnemonic)
-        return m in JCC or m in LOOPS or m in ('jecxz', 'jrcxz', 'jmp', 'call', 'ret') or m in UNSUPPORTED
+        return m in JCC or m in LOOPS or m in ('jecxz', 'jcxz', 'jrcxz', 'jmp', 'call', 'ret') or m in UNSUPPORTED
 
     def loops_to(self, start):
         """whether the block that starts at start branches straight back to its own start"""
@@ -1968,7 +2093,7 @@ class Disc64:
                     break
                 self.insns[rva] = Slim64(i, self)
                 m = flow_mn(i.mnemonic)
-                if m in JCC or m in LOOPS or m in ('jmp', 'call', 'jrcxz', 'jecxz'):
+                if m in JCC or m in LOOPS or m in ('jmp', 'call', 'jrcxz', 'jecxz', 'jcxz'):
                     op = i.operands[0]
                     if op.type == X.X86_OP_IMM:
                         t = op.imm - base

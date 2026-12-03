@@ -116,7 +116,26 @@ def daisy_edits(layout, pe, sym):
                 out.append(Edit(name, site, old, b'\xE8' + struct.pack('<i', hook - (base + site + 5))))
     for i, (rva, n, old) in enumerate(float_copy_sites(pe), 1):
         out.append(Edit(f'float copy {i}', rva, old, float_copy_code(n, len(old))))
+    fa, hf = frame_average_site(pe), coff_link.find(sym, 'sage_frame_time_capped')
+    if fa is not None and hf is not None:
+        out.append(Edit('frame-time average cap', fa, FRAME_AVG_OLD, b'\xE8' + struct.pack('<i', hf - (base + fa + 5)) + bytes([NOP]) * 3))
     return out
+
+
+# the 64-frame average of the match's frame rate (i686/frame_average.c): "mov ecx, [eax]; sub [esi+15Ch], ecx;
+# mov ecx, [frame time]" (the ring slot leaving the sum, this frame's time), then the two instructions replaced
+FRAME_AVG_SIG = bytes.fromhex('8b08298e5c0100008b0d')
+FRAME_AVG_OLD = bytes.fromhex('89088b8660010000')       # mov [eax], ecx; mov eax, [esi+160h]
+
+
+def frame_average_site(pe):
+    """RVA of "mov [eax], ecx; mov eax, [esi+160h]" in the frame-rate average, or None. Must match exactly once."""
+    hits = []; i = pe.find(FRAME_AVG_SIG)
+    while i >= 0:
+        if pe[i + 14:i + 22] == FRAME_AVG_OLD: hits.append(i + 14)
+        i = pe.find(FRAME_AVG_SIG, i + 1)
+    if len(hits) != 1: return None
+    return _off_to_rva(pe, hits[0])
 
 
 def float_copy_sites(pe):
