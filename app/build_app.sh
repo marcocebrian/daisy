@@ -54,7 +54,7 @@ cat > "$C/Info.plist" <<'P'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>DAISY</string><key>CFBundleIdentifier</key><string>systems.nullmoth.daisy</string>
 <key>CFBundleName</key><string>DAISY</string><key>CFBundleDisplayName</key><string>DAISY</string><key>CFBundleIconFile</key><string>daisy</string>
-<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.6</string><key>CFBundleVersion</key><string>7</string>
+<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.7</string><key>CFBundleVersion</key><string>8</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string><key>NSHighResolutionCapable</key><true/>
 <key>NSHumanReadableCopyright</key><string>NullMoth</string>
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Windows game</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>None</string><key>LSItemContentTypes</key><array><string>public.item</string><string>public.folder</string></array></dict></array>
@@ -63,8 +63,9 @@ P
 # codesign --deep does not reach loose executables in Resources, and Apple silicon kills an arm64 binary that is
 # unsigned or whose signature no longer matches (Rosetta lets an x86_64 one run): the interpreters were edited above,
 # 7zz comes unsigned, and capstone's library is copied from a wheel
-strip -x "$C/MacOS/DAISY" "$C/Resources/bin/hlslc"   # no local symbol names in what ships (as release builds do)
+strip -x "$C/MacOS/DAISY"; [ ! -f "$C/Resources/bin/hlslc" ] || strip -x "$C/Resources/bin/hlslc"   # no local symbol names in what ships (as release builds do)
 for f in "$C"/Resources/py/*/bin/python3.12 "$C"/Resources/py/*/lib/python3.12/site-packages/capstone/lib/libcapstone.dylib "$C/Resources/bin/7zz" "$C/Resources/bin/hlslc"; do
+    [ -f "$f" ] || [ "$f" != "$C/Resources/bin/hlslc" ] || continue   # optional (above)
     codesign -s - -f "$f" || { echo "could not sign $f" >&2; exit 1; }
 done
 codesign -s - -f --deep "$O" 2>/dev/null
