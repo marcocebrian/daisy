@@ -69,7 +69,10 @@ static char *key_path(uint32_t h, const char *sub) {
     size_t n = strlen(l); while (n && l[n - 1] == '\\') l[--n] = 0;
     return l;
 }
-static int key_exists(const char *k) { for (uint32_t i = 0; i < g_nkeys; i++) if (!strcmp(g_keys[i], k)) return 1; return 0; }
+/* The values Steam sets on Windows, given by the Steam bridge (steam32.c) when the game has one; weak: answer none */
+__attribute__((weak)) int pe2_steam_regkey(const char *k) { return 0; }
+__attribute__((weak)) int pe2_steam_regval(int key, const char *name, uint32_t *type, uint8_t *buf, uint32_t *len) { return 2; }
+static int key_exists(const char *k) { for (uint32_t i = 0; i < g_nkeys; i++) if (!strcmp(g_keys[i], k)) return 1; return pe2_steam_regkey(k) != 0; }
 NATIVE(advapi32, RegOpenKeyExA, 5) {
     pthread_mutex_lock(&g_rl); reg_load();
     char *k = key_path(a[0], P(a[1])); int ok = k && key_exists(k);
@@ -93,6 +96,11 @@ NATIVE(advapi32, RegCloseKey, 1) { if (!root_name(a[0])) { free(h_get(a[0], H_MA
 static regval *val_find(const char *k, const char *name) {
     char *n = lower_dup(name ? name : "");
     for (uint32_t i = 0; i < g_nrv; i++) if (!strcmp(g_rv[i].key, k) && !strcmp(g_rv[i].name, n)) { free(n); return &g_rv[i]; }
+    int sk = pe2_steam_regkey(k);
+    if (sk) {   /* callers hold g_rl, so one slot is enough */
+        static regval sv; static uint8_t sd[600]; uint32_t ty = 0, len = sizeof sd - 1;
+        if (!pe2_steam_regval(sk, n, &ty, sd, &len)) { free(n); sv.type = ty; sv.len = len; sd[len] = 0; sv.data = (void *)sd; return &sv; }
+    }
     free(n); return 0;
 }
 NATIVE(advapi32, RegQueryValueExA, 6) {
@@ -133,6 +141,7 @@ static char *wlow(uint32_t w) { if (!w) return 0; char *u = w2u(P(w)); char *l =
 NATIVE(advapi32, RegOpenKeyExW, 5) { char *s = wlow(a[1]); uint32_t b[5] = {a[0], A32(s), a[2], a[3], a[4]}; uint32_t r = (uint32_t)n_advapi32_RegOpenKeyExA(b); if (s) lo_free(s); return r; }
 NATIVE(advapi32, RegOpenKeyW, 3) { char *s = wlow(a[1]); uint32_t b[5] = {a[0], A32(s), 0, 0, a[2]}; uint32_t r = (uint32_t)n_advapi32_RegOpenKeyExA(b); if (s) lo_free(s); return r; }
 NATIVE(advapi32, RegCreateKeyExW, 9) { char *s = wlow(a[1]); uint32_t b[9]; memcpy(b, a, sizeof b); b[1] = A32(s); uint32_t r = (uint32_t)n_advapi32_RegCreateKeyExA(b); if (s) lo_free(s); return r; }
+NATIVE(advapi32, RegCreateKeyW, 3) { char *s = wlow(a[1]); uint32_t b[9] = {a[0], A32(s), 0, 0, 0, 0xf003f, 0, a[2], 0}; uint32_t r = (uint32_t)n_advapi32_RegCreateKeyExA(b); if (s) lo_free(s); return r; }
 NATIVE(advapi32, RegQueryValueExW, 6) {
     char *nm = a[1] ? w2u(P(a[1])) : 0;
     pthread_mutex_lock(&g_rl); reg_load();
@@ -203,7 +212,7 @@ NATIVE(advapi32, RegQueryInfoKeyW, 12) {
     return 0;
 }
 NATIVE(advapi32, RegFlushKey, 1) { pthread_mutex_lock(&g_rl); reg_load(); reg_save(); pthread_mutex_unlock(&g_rl); return 0; }
-NATIVE(advapi32, GetUserNameA, 2) { strcpy(P(a[0]), "Player"); *(uint32_t *)P(a[1]) = 7; return 1; }
+NATIVE(advapi32, GetUserNameA, 2) { if (!a[0] || *(uint32_t *)P(a[1]) < 7) { *(uint32_t *)P(a[1]) = 7; set_last_error(122); return 0; } strcpy(P(a[0]), "Player"); *(uint32_t *)P(a[1]) = 7; return 1; }   /* a size query first (PuTTY) */
 
 /* ---------------- sockets ---------------- */
 /* errno -> Winsock error, as w64/net.c. A non-blocking connect that has started is WSAEWOULDBLOCK on Windows (10035),
@@ -397,6 +406,110 @@ BOTH(115, WSAStartup, 2, { uint8_t *d = P(a[1]); memset(d, 0, 400); *(uint16_t *
 BOTH(116, WSACleanup, 0, { return 0; })
 NATIVE(ws2_32, WSAIoctl, 9) { set_last_error(10045); return 0xffffffff; }
 
+/* ---- WinSock 2 events (VLC waits on its sockets this way) ----
+   WSAEventSelect ties a socket to an event and a set of FD_ bits. One watcher thread polls every tied socket for the
+   bits not yet reported, records the ones that fire and sets the event; WSAEnumNetworkEvents hands the record back and
+   clears it, so a socket that is still readable fires again (Windows re-arms FD_READ after each recv the same way). */
+static uint32_t wsk(const char *n, int c, const uint32_t *args) {
+    pe2_fn f = pe2_native_fn("kernel32.dll", n); if (!f) { fprintf(stderr, "pe2: kernel32 %s missing\n", n); return 0; }
+    uint32_t b[9] = {0}; memcpy(b + 1, args, 4 * c); return (uint32_t)f(b + 1);   /* b[0]: the caller slot a[-1] */
+}
+/* WinSock 2 only (wsock32 never had these), found by name */
+#define WS2(nm, n, ...) static uint64_t sk_##nm(uint32_t *a) __VA_ARGS__ NATIVE(ws2_32, nm, n) { return sk_##nm(a); }
+#define WK32(n, ...) wsk(n, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__})
+enum { FD_READ_ = 1, FD_WRITE_ = 2, FD_OOB_ = 4, FD_ACCEPT_ = 8, FD_CONNECT_ = 16, FD_CLOSE_ = 32 };
+typedef struct { int fd; uint32_t ev, mask, seen; } wsel;
+static wsel g_wsel[256]; static int g_nwsel, g_wpipe[2] = {-1, -1};
+static pthread_mutex_t g_wsl = PTHREAD_MUTEX_INITIALIZER;
+static void *wsel_main(void *u) {
+    (void)u;
+    for (;;) {
+        struct pollfd pf[257]; int idx[257], n = 0;
+        pf[n].fd = g_wpipe[0]; pf[n].events = POLLIN; idx[n++] = -1;
+        pthread_mutex_lock(&g_wsl);
+        for (int i = 0; i < g_nwsel; i++) {
+            wsel *w = &g_wsel[i]; uint32_t want = w->mask & ~w->seen; short e = 0;
+            if (w->fd < 0 || !want) continue;
+            if (want & (FD_READ_ | FD_ACCEPT_ | FD_CLOSE_)) e |= POLLIN;
+            if (want & (FD_WRITE_ | FD_CONNECT_)) e |= POLLOUT;
+            if (want & FD_OOB_) e |= POLLPRI;
+            pf[n].fd = w->fd; pf[n].events = e; idx[n++] = i;
+        }
+        pthread_mutex_unlock(&g_wsl);
+        if (poll(pf, n, 1000) <= 0) continue;
+        if (pf[0].revents) { char c[64]; while (read(g_wpipe[0], c, sizeof c) == sizeof c) {} }
+        pthread_mutex_lock(&g_wsl);
+        for (int k = 1; k < n; k++) {
+            wsel *w = &g_wsel[idx[k]]; short r = pf[k].revents; uint32_t got = 0;
+            if (!r || w->fd != pf[k].fd) continue;
+            if (r & (POLLIN | POLLHUP)) {
+                char c; ssize_t m = recv(w->fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+                int listening = 0; socklen_t l = sizeof listening; getsockopt(w->fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &l);
+                if (listening) got |= FD_ACCEPT_; else if (m == 0 || (r & POLLHUP)) got |= FD_CLOSE_ | FD_READ_; else got |= FD_READ_;
+            }
+            if (r & POLLOUT) got |= FD_WRITE_ | FD_CONNECT_;
+            if (r & POLLPRI) got |= FD_OOB_;
+            if (r & POLLERR) got |= FD_CLOSE_;
+            got &= w->mask & ~w->seen;
+            if (got) { w->seen |= got; uint32_t ev = w->ev; pthread_mutex_unlock(&g_wsl); WK32("SetEvent", ev); pthread_mutex_lock(&g_wsl); }
+            if (w->seen & FD_CONNECT_) w->mask &= ~FD_CONNECT_;   /* connect completes once */
+        }
+        pthread_mutex_unlock(&g_wsl);
+    }
+    return 0;
+}
+static void wsel_kick(void) { if (g_wpipe[1] >= 0) { char c = 0; (void)!write(g_wpipe[1], &c, 1); } }
+WS2(WSACreateEvent, 0, { return WK32("CreateEventW", 0, 1, 0, 0); })
+WS2(WSACloseEvent, 1, { return WK32("CloseHandle", a[0]); })
+WS2(WSASetEvent, 1, { return WK32("SetEvent", a[0]); })
+WS2(WSAResetEvent, 1, { return WK32("ResetEvent", a[0]); })
+WS2(WSAEventSelect, 3, {
+    int fd = (int)a[0];
+    pthread_mutex_lock(&g_wsl);
+    if (g_wpipe[0] < 0) {
+        if (pipe(g_wpipe)) { pthread_mutex_unlock(&g_wsl); set_last_error(10055); return 0xffffffff; }
+        fcntl(g_wpipe[0], F_SETFL, O_NONBLOCK); fcntl(g_wpipe[1], F_SETFL, O_NONBLOCK);
+        pthread_t t; pthread_create(&t, 0, wsel_main, 0); pthread_detach(t);
+    }
+    int i = 0; for (; i < g_nwsel; i++) if (g_wsel[i].fd == fd) break;
+    if (i == g_nwsel) { for (i = 0; i < g_nwsel && g_wsel[i].fd >= 0; i++) {} if (i == g_nwsel) { if (g_nwsel == 256) { pthread_mutex_unlock(&g_wsl); set_last_error(10055); return 0xffffffff; } g_nwsel++; } }
+    if (!a[2] || !a[1]) g_wsel[i].fd = -1;    /* no bits or no event: the socket is untied */
+    else { g_wsel[i] = (wsel){fd, a[1], a[2], 0}; int fl = fcntl(fd, F_GETFL); fcntl(fd, F_SETFL, fl | O_NONBLOCK); }   /* Windows makes it nonblocking too */
+    pthread_mutex_unlock(&g_wsl); wsel_kick(); return 0;
+})
+WS2(WSAEnumNetworkEvents, 3, {
+    uint32_t *o = P(a[2]); memset(o, 0, 44);
+    pthread_mutex_lock(&g_wsl);
+    for (int i = 0; i < g_nwsel; i++) if (g_wsel[i].fd == (int)a[0]) { o[0] = g_wsel[i].seen; g_wsel[i].seen = 0; break; }
+    pthread_mutex_unlock(&g_wsl);
+    if (a[1]) WK32("ResetEvent", a[1]);
+    wsel_kick(); return 0;
+})
+/* the wait is the kernel's: WSA_WAIT_EVENT_0 = WAIT_OBJECT_0, WSA_WAIT_TIMEOUT = WAIT_TIMEOUT, WSA_WAIT_IO_COMPLETION = WAIT_IO_COMPLETION */
+WS2(WSAWaitForMultipleEvents, 5, { return WK32("WaitForMultipleObjectsEx", a[0], a[1], a[2], a[3], a[4]); })
+/* scatter/gather sends and receives on WSABUF arrays ({len, buf} pairs). Overlapped calls complete at once: the result
+   goes in the OVERLAPPED record and its event (offset 16) is set, as an operation that finished immediately does. */
+static uint32_t wsa_io(uint32_t *a, int send_, int addr) {
+    struct iovec v[16]; uint32_t nb = a[2] < 16 ? a[2] : 16; uint32_t *wb = P(a[1]);
+    for (uint32_t i = 0; i < nb; i++) { v[i].iov_len = wb[2 * i]; v[i].iov_base = P(wb[2 * i + 1]); }
+    struct sockaddr_storage ss; struct msghdr m = {0}; m.msg_iov = v; m.msg_iovlen = nb;
+    uint32_t flags = send_ ? a[4] : (a[4] ? *(uint32_t *)P(a[4]) : 0);
+    uint32_t ov = send_ ? (addr ? a[7] : a[5]) : (addr ? a[7] : a[5]);
+    if (addr && send_ && a[5]) { m.msg_namelen = sa_in(a[5], a[6], &ss); m.msg_name = &ss; }
+    if (addr && !send_ && a[5]) { m.msg_name = &ss; m.msg_namelen = sizeof ss; }
+    ssize_t r = send_ ? sendmsg((int)a[0], &m, (int)flags) : recvmsg((int)a[0], &m, (int)flags);
+    if (r < 0) { wsa_err(); return 0xffffffff; }
+    if (addr && !send_ && a[5]) sa_out(&ss, m.msg_namelen, a[5], a[6]);
+    if (!send_ && a[4]) *(uint32_t *)P(a[4]) = 0;
+    if (a[3]) *(uint32_t *)P(a[3]) = (uint32_t)r;
+    if (ov) { uint32_t *o = P(ov); o[0] = 0; o[1] = (uint32_t)r; if (o[4]) WK32("SetEvent", o[4]); }
+    return 0;
+}
+WS2(WSARecv, 7, { return wsa_io(a, 0, 0); })
+WS2(WSARecvFrom, 9, { return wsa_io(a, 0, 1); })
+WS2(WSASend, 7, { return wsa_io(a, 1, 0); })
+WS2(WSASendTo, 9, { return wsa_io(a, 1, 1); })
+
 /* ---------------- user32 (server side), shell32, dbghelp, psapi ---------------- */
 static const char *csidl_path(uint32_t c) {
     switch (c & 0xff) {
@@ -415,16 +528,19 @@ static void mkdirs_host(const char *win) {
 }
 NATIVE(shell32, SHGetFolderPathW, 5) { const char *p = csidl_path(a[1]); mkdirs_host(p); u2w(p, P(a[4]), 260); return 0; }
 NATIVE(shell32, SHGetFolderPathA, 5) { const char *p = csidl_path(a[1]); mkdirs_host(p); snprintf(P(a[4]), 260, "%s", p); return 0; }
+NATIVE(shell32, SHGetSpecialFolderPathW, 4) { const char *p = csidl_path(a[2]); mkdirs_host(p); u2w(p, P(a[1]), 260); return 1; }
+/* No shell namespace objects: the caller gets a failure it checks (7-Zip's file manager falls back to plain paths)
+   rather than a COM object whose methods would be called and do nothing. */
+NATIVE(shell32, SHGetDesktopFolder, 1) { if (a[0]) *(uint32_t *)P(a[0]) = 0; return 0x80004001u; }
 NATIVE(shell32, SHGetSpecialFolderPathA, 4) { const char *p = csidl_path(a[2]); mkdirs_host(p); snprintf(P(a[1]), 260, "%s", p); return 1; }
 NATIVE(shell32, SHFileOperationW, 1) { return 0; }
 NATIVE(shell32, ShellExecuteExA, 1) { set_last_error(2); return 0; }
 NATIVE(shell32, ShellExecuteA, 6) { return 2; }
 NATIVE(shell32, ShellExecuteW, 6) { return 2; }   /* SE_ERR_FNF: no other program is opened */
-NATIVE(shell32, SHGetSpecialFolderPathW, 4) { const char *p = csidl_path(a[2]); mkdirs_host(p); u2w(p, P(a[1]), 260); return 1; }
 NATIVE(dbghelp, MiniDumpWriteDump, 7) { return 0; }
-NATIVE(psapi, GetModuleInformation, 4) { memset(P(a[2]), 0, a[3]); return 0; }
+NATIVE(psapi, GetModuleInformation, 4) { uint32_t pe2_k32_modinfo(const uint32_t *); return pe2_k32_modinfo(a); }
 NATIVE(psapi, GetProcessMemoryInfo, 3) { memset(P(a[1]), 0, a[2]); return 1; }
-NATIVE(psapi, EnumProcessModules, 4) { *(uint32_t *)P(a[3]) = 0; return 1; }
+NATIVE(psapi, EnumProcessModules, 4) { uint32_t pe2_k32_enummods(const uint32_t *); return pe2_k32_enummods(a); }
 /* PERFORMANCE_INFORMATION (14 dwords, counts in pages): reported like a 2 GB machine with 1.5 GB free, the shape
    a 2005 game expects; real numbers would overflow its 32-bit arithmetic. */
 NATIVE(psapi, GetPerformanceInfo, 2) {
@@ -435,4 +551,58 @@ NATIVE(psapi, GetPerformanceInfo, 2) {
     return 1;
 }
 NATIVE(psapi, GetModuleBaseNameA, 4) { const char *n = pe2_module_name(a[1] ? a[1] : 0x400000); if (!n) n = pe2_program_exe; snprintf(P(a[2]), a[3], "%s", n); return strlen(P(a[2])); }
+/* the system image list belongs to the full window layer (runtime/w32glue.m); a game built with the classic runtime
+   has none, and without this default its link failed (Dungeon Crawl's console build: symbol not found) */
+__attribute__((weak)) uint32_t pe2_sys_imagelist(int small) { (void)small; return 0; }
 NATIVE(psapi, GetModuleFileNameExA, 4) { snprintf(P(a[2]), a[3], "%s", pe2_program_path_win()); return strlen(P(a[2])); }
+/* File info for the shell: no icons; the display name is the file's own name */
+static uint32_t shfi(uint32_t path, uint32_t out, uint32_t cb, uint32_t fl, int wide) {
+    if (!out) { if (fl & 0x4000) return pe2_sys_imagelist(fl & 1); return path ? 1 : 0; } memset(P(out), 0, cb);
+    if (path && !(fl & 8)) {
+        char n[260]; if (wide) { const uint16_t *s = P(path); int i = 0; for (; s[i] && i < 259; i++) n[i] = (char)s[i]; n[i] = 0; } else snprintf(n, sizeof n, "%s", (const char *)P(path));
+        const char *b = n; for (const char *p = n; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+        if (wide) { uint16_t *d = (uint16_t *)((uint8_t *)P(out) + 12); for (int i = 0; b[i] && i < 259; i++) d[i] = (uint8_t)b[i]; }
+        else snprintf((char *)P(out) + 12, 260, "%s", b);
+    }
+    if (fl & 0x4000) return pe2_sys_imagelist(fl & 1);   /* SHGFI_SYSICONINDEX: the list itself */
+    return 1;
+}
+NATIVE(shell32, SHGetFileInfoW, 5) { return shfi(a[0], a[2], a[3], a[4], 1); }
+NATIVE(shell32, SHGetFileInfoA, 5) { return shfi(a[0], a[2], a[3], a[4], 0); }
+
+/* getaddrinfo / freeaddrinfo / getnameinfo (OpenArena, Teeworlds): the Mac's answers in Windows' 32-bit layouts.
+   addrinfo = {flags, family, socktype, protocol, addrlen, canonname, addr, next}, 32 bytes; a Windows sockaddr has no
+   length byte, and AF_INET6 is 23 there (30 here). One block per result holds the record and its address. */
+static int af_w2m(int f) { return f == 23 ? AF_INET6 : f; }
+static int af_m2w(int f) { return f == AF_INET6 ? 23 : f; }
+NATIVE(ws2_32, getaddrinfo, 4) {
+    const char *node = a[0] ? (const char *)P(a[0]) : 0, *serv = a[1] ? (const char *)P(a[1]) : 0;
+    struct addrinfo hint = {0}, *res = 0;
+    if (a[2]) { const uint32_t *h = P(a[2]); hint.ai_flags = (int)h[0] & (AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST); hint.ai_family = af_w2m((int)h[1]); hint.ai_socktype = (int)h[2]; hint.ai_protocol = (int)h[3]; }
+    int e = getaddrinfo(node, serv, &hint, &res);
+    if (e) { uint32_t w = e == EAI_NONAME ? 11001 : e == EAI_AGAIN ? 11002 : e == EAI_SERVICE ? 10109 : e == EAI_FAMILY ? 10047 : 11003; set_last_error(w); *(uint32_t *)P(a[3]) = 0; return w; }
+    uint32_t first = 0, *prev = 0;
+    for (struct addrinfo *r = res; r; r = r->ai_next) {
+        if (r->ai_family != AF_INET && r->ai_family != AF_INET6) continue;
+        uint32_t *o = lo_alloc(32 + 28 + 256, 1); if (!o) break;
+        uint8_t *sa = (uint8_t *)(o + 8); uint16_t fam = (uint16_t)af_m2w(r->ai_family); memcpy(sa, &fam, 2);
+        uint32_t len = r->ai_family == AF_INET ? 16 : 28; memcpy(sa + 2, (uint8_t *)r->ai_addr + 2, len - 2);
+        o[0] = (uint32_t)r->ai_flags; o[1] = fam; o[2] = (uint32_t)r->ai_socktype; o[3] = (uint32_t)r->ai_protocol; o[4] = len; o[6] = A32(sa);
+        if (r->ai_canonname) { char *c = (char *)(sa + 28); snprintf(c, 256, "%s", r->ai_canonname); o[5] = A32(c); }
+        if (prev) prev[7] = A32(o); else first = A32(o); prev = o;
+    }
+    freeaddrinfo(res); *(uint32_t *)P(a[3]) = first;
+    if (!first) { set_last_error(11001); return 11001; }
+    return 0;
+}
+NATIVE(ws2_32, freeaddrinfo, 1) { for (uint32_t p = a[0]; p;) { uint32_t n = ((uint32_t *)P(p))[7]; lo_free(P(p)); p = n; } return 0; }
+NATIVE(ws2_32, getnameinfo, 7) {   /* (sa, salen, host, hostlen, serv, servlen, flags) */
+    const uint8_t *w = P(a[0]); uint16_t fam; memcpy(&fam, w, 2); struct sockaddr_storage ss = {0}; socklen_t l;
+    if (fam == 2) { struct sockaddr_in *s = (void *)&ss; memcpy((uint8_t *)s + 2, w + 2, 14); s->sin_family = AF_INET; s->sin_len = l = sizeof *s; }
+    else if (fam == 23) { struct sockaddr_in6 *s = (void *)&ss; memcpy((uint8_t *)s + 2, w + 2, 26); s->sin6_family = AF_INET6; s->sin6_len = l = sizeof *s; }
+    else { set_last_error(10047); return 10047; }
+    int fl = 0, wf = (int)a[6]; if (wf & 1) fl |= NI_NOFQDN; if (wf & 2) fl |= NI_NUMERICHOST; if (wf & 4) fl |= NI_NAMEREQD; if (wf & 8) fl |= NI_NUMERICSERV; if (wf & 16) fl |= NI_DGRAM;
+    int e = getnameinfo((struct sockaddr *)&ss, l, a[2] ? P(a[2]) : 0, a[2] ? a[3] : 0, a[4] ? P(a[4]) : 0, a[4] ? a[5] : 0, fl);
+    if (e) { set_last_error(11001); return 11001; }
+    return 0;
+}

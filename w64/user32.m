@@ -9,7 +9,7 @@
 typedef WINAPI64 int64_t (*wndproc)(void *, uint32_t, uint64_t, int64_t);
 typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; int32_t x, y; } msg64;
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
-typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold; int fs, fsx, fsy, fsw, fsh; int iconic; } w64win;   /* fs: exclusive fullscreen, the Mac frame it had; iconic: minimised as Windows does an inactive fullscreen window */
+typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold; int fs, fsx, fsy, fsw, fsh; int iconic; } w64win;   /* fs: exclusive fullscreen, the Mac frame it had; iconic: minimised as Windows does an inactive fullscreen window */
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -137,10 +137,12 @@ static void events(int wait) {
                 { uint32_t vk = km[e.keyCode & 127][0]; if ((vk == 0x5b || vk == 0x5c) && (w->kid || w->menu || w->owner)) { int dn = (e.modifierFlags & NSEventModifierFlagCommand) != 0; g_key[0x11] = g_key[0xa2] = dn ? 0x80 : 0; post(w, dn ? 0x100 : 0x101, 0x11, 1 | 0x1dll << 16 | (dn ? 0 : 3ll << 30)); } else if (vk) keyev(w, e.keyCode, !g_key[vk], 0); break; }
             case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; pe2_w64_mouse(e.deltaX, e.deltaY, 0); { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) rawpush(0, ix, iy, 0, 0, 0, 0, 0); } mouse(w, 0x200, 0, 0, 0, 0); break;
             case NSEventTypeLeftMouseDown: if (g_letgo) { g_letgo = 0; mouse_apply(); }   /* a click in the game takes it again */
+                if (getenv("PE2_INPUTLOG")) fprintf(stderr, "w64: left down in window %p (ours %d) at %.0f,%.0f\n", (void *)e.window, of(e.window) != 0, p.x, H - p.y);
                 g_mx = p.x; g_my = H - p.y; mouse(w, e.clickCount == 2 ? 0x203 : 0x201, 1, 1, 1, 0); break; case NSEventTypeLeftMouseUp: g_mx = p.x; g_my = H - p.y; mouse(w, 0x202, 1, 0, 2, 0); break;
             case NSEventTypeRightMouseDown: g_mx = p.x; g_my = H - p.y; mouse(w, 0x204, 2, 1, 4, 0); break; case NSEventTypeRightMouseUp: mouse(w, 0x205, 2, 0, 8, 0); break; case NSEventTypeOtherMouseDown: mouse(w, 0x207, 4, 1, 0x10, 0); break; case NSEventTypeOtherMouseUp: mouse(w, 0x208, 4, 0, 0x20, 0); break;
             case NSEventTypeScrollWheel: { int d = (int)(e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * 12 : e.scrollingDeltaY * 120); if (d) pe2_w64_mouse(0, 0, d); g_mx = p.x; g_my = H - p.y; if (d) mouse(w, 0x20a, 0, 0, 0x400, (uint64_t)(uint16_t)d << 16); break; }
             default: break; } }
+        else if (getenv("PE2_INPUTLOG") && (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeKeyDown)) fprintf(stderr, "w64: event %d with no window of ours\n", (int)e.type);
         if (fwd) [NSApp sendEvent:e]; } } }
 /* Core Animation sends the main thread's layer changes to the screen when the run loop goes to sleep; this loop polls for
    events and may never sleep, so it flushes them itself. Without it a Metal layer added for a game never reached the
@@ -159,6 +161,27 @@ U(TranslateMessage, int, msg64 *m) { { static int lg = -1; if (lg < 0) lg = gete
 static void *w_user32_CopyImage_(void *b, int x, int y) { WINAPI64 void *(*f)(void *, uint32_t, int, int, uint32_t) = w64_native_fn("user32.dll", "CopyImage"); return f(b, 0, x, y, 0); }
 static WINAPI64 void *w_user32_SetCursor(void *);
 static WINAPI64 int w_user32_GetCursorPos(int32_t *);   /* menu.h: GetMessagePos */
+/* WH_CBT hooks. MFC's CWnd::CreateEx attaches its C++ object to the new window from HCBT_CREATEWND; when the hook
+   never runs, AfxUnhookWindowCreate fails and MFC deletes the frame it just made while CreateEx still says yes
+   (WinMerge then called through the freed frame's vtable). The newest hook for the thread is called; CallNextHookEx
+   is the end of the chain. The 32-bit build keeps no hooks: its CREATESTRUCT is not this layout. */
+#ifndef DAISY_W32
+static struct { int id; void *f; uint32_t tid; uint64_t seq; } g_hk[64]; static uint64_t g_hkseq; static pthread_mutex_t g_hkm = PTHREAD_MUTEX_INITIALIZER;
+static int64_t cbt(int code, uint64_t wp, int64_t lp) {
+    uint32_t me = self(); WINAPI64 int64_t (*f)(int, uint64_t, int64_t) = 0; uint64_t best = 0;
+    pthread_mutex_lock(&g_hkm); for (int i = 0; i < 64; i++) if (g_hk[i].f && g_hk[i].id == 5 && (!g_hk[i].tid || g_hk[i].tid == me) && g_hk[i].seq > best) { best = g_hk[i].seq; f = g_hk[i].f; } pthread_mutex_unlock(&g_hkm);
+    return f ? GCALL(int64_t, f, 3, (uint64_t)(int64_t)code, wp, lp) : 0;
+}
+#else
+/* 32-bit: the same hook table; the call goes through the glue, which builds the 32-bit CREATESTRUCT */
+static struct { int id; void *f; uint32_t tid; uint64_t seq; } g_hk[64]; static uint64_t g_hkseq; static pthread_mutex_t g_hkm = PTHREAD_MUTEX_INITIALIZER;
+int64_t w32_cbtcall(void *fn, int code, void *h, uint64_t *cs);
+static int64_t cbt(int code, uint64_t wp, int64_t lp) {
+    uint32_t me = self(); void *f = 0; uint64_t best = 0;
+    pthread_mutex_lock(&g_hkm); for (int i = 0; i < 64; i++) if (g_hk[i].f && g_hk[i].id == 5 && (!g_hk[i].tid || g_hk[i].tid == me) && g_hk[i].seq > best) { best = g_hk[i].seq; f = g_hk[i].f; } pthread_mutex_unlock(&g_hkm);
+    return f ? w32_cbtcall(f, code, (void *)wp, *(uint64_t **)lp) : 0;
+}
+#endif
 #include "win.h"
 void w64_bar(w64win *w) { showbar(w); }
 /* Windows activates a window when its program shows it; macOS may delay or refuse focus, and then no key event arrives */
@@ -175,8 +198,31 @@ U(SetCursorPos, int, int x, int y) { { static int n; if (getenv("W64_TRACE") && 
     CGWarpMouseCursorPosition(CGPointMake(x, y)); return 1; }
 U(ShowCursor, int, int s) { static int c; c += s ? 1 : -1; int h = c < 0; if (h != g_hide) { g_hide = h; on_main(^{ mouse_apply(); }); } return c; }
 U(ClipCursor, int, const int32_t *r) { int k = r != 0; if (k != g_clip) { g_clip = k; on_main(^{ mouse_apply(); }); } return 1; }
-U(GetDesktopWindow, void *, void) { return 0; }
-U(GetSystemMetrics, int, int i) { NSSize s = w64_screen(); return i == 0 || i == 78 ? s.width : i == 1 || i == 79 ? s.height : i == 80 ? 1 : i == 19 ? 1 : i == 43 ? 3 : 0; }
+U(GetDesktopWindow, void *, void) { return &g_desk; }
+/* Windows' 96-dpi defaults. Frame, border, caption and edge sizes stay 0: a DAISY window has no Windows frame
+   (AdjustWindowRect adds nothing), so a program sizing its window from them gets the client size it asked for. Every
+   other size was 0 too, and Qt sized its tray icon from SM_CXSMICON: a 0x0 icon, so the tray icon was never added. */
+U(GetSystemMetrics, int, int i) {
+    NSSize s = w64_screen();
+    switch (i) {
+    case 0: case 16: case 78: return s.width;                         /* screen, full-screen client, virtual screen */
+    case 1: case 17: case 79: return s.height;
+    case 2: case 3: case 9: case 10: case 20: case 21: return 17;      /* scroll bar width/height, thumb */
+    case 11: case 12: case 13: case 14: return 32;                     /* icon, cursor */
+    case 15: return 20;                                                /* menu bar */
+    case 19: case 75: case 80: case 81: return 1;                      /* mouse, wheel, one monitor, same format */
+    case 28: case 34: return 136; case 29: case 35: return 39;         /* minimum window */
+    case 36: case 37: case 68: case 69: return 4;                      /* double-click and drag rectangles */
+    case 38: case 39: return 75;                                       /* icon spacing */
+    case 43: return 3;                                                 /* mouse buttons */
+    case 49: case 50: return 16;                                       /* small icon */
+    case 54: case 55: return 19; case 71: case 72: return 13;          /* menu bar button, menu check mark */
+    case 59: return (int)s.width + 12; case 60: return (int)s.height + 12;   /* maximum tracking size */
+    case 61: return s.width; case 62: return s.height;                 /* maximized */
+    case 83: case 84: return 1;                                        /* focus border */
+    default: return 0;
+    }
+}
 U(RegisterRawInputDevices, int, const uint8_t *d, uint32_t n, uint32_t sz) { for (uint32_t i = 0; i < n; i++, d += sz) { uint16_t u = *(uint16_t *)(d + 2); uint32_t rm = *(uint32_t *)(d + 4) & 1; int b = u == 2 ? 1 : u == 6 ? 2 : 0; if (rm) g_raw &= ~b; else g_raw |= b; } return 1; }
 U(GetRawInputData, uint32_t, uint64_t h, uint32_t cmd, uint8_t *o, uint32_t *n, uint32_t hs) { uint32_t i = (uint32_t)(h - 0x1000) & 255, k = g_rawq[i].kind, need = cmd == 0x10000005 ? 24 : k ? 40 : 48; if (!o) { *n = need; return 0; } if (*n < need) return ~0u; memset(o, 0, need); uint32_t hd[2] = {k ? 1 : 0, k ? 40 : 48}; memcpy(o, hd, 8); o[8] = 1; if (need == 24) return 24;
     if (k) { uint16_t v[4] = {g_rawq[i].scan & 0xff, (g_rawq[i].up ? 1 : 0) | (g_rawq[i].scan >> 8 ? 2 : 0), 0, g_rawq[i].vk}; memcpy(o + 24, v, 8); uint32_t m = g_rawq[i].up ? 0x101 : 0x100; memcpy(o + 32, &m, 4); } else { uint16_t f[2] = {g_rawq[i].btn, g_rawq[i].wheel}; memcpy(o + 28, f, 4); memcpy(o + 36, &g_rawq[i].dx, 4); memcpy(o + 40, &g_rawq[i].dy, 4); } return need; }
@@ -193,6 +239,15 @@ static int devmode(uint32_t i, uint8_t *o) { static const int m[][2] = {{0, 0}, 
 U(EnumDisplaySettingsW, int, const void *d, uint32_t i, uint8_t *o) { return devmode(i, o); }
 U(EnumDisplaySettingsExW, int, const void *d, uint32_t i, uint8_t *o, uint32_t f) { return devmode(i, o); }
 U(ChangeDisplaySettingsExW, int, const void *d, void *m, void *w, uint32_t f, void *l) { return 0; }
+#if DAISY_W32   /* 32-bit programs with a window: the A forms (64-bit programs get them from gap.c). A mode change always
+                  "succeeds": the game runs in a window or fills the screen as it is */
+U(ChangeDisplaySettingsA, int, void *m, uint32_t f) { return 0; }
+U(ChangeDisplaySettingsExA, int, const char *d, void *m, void *w, uint32_t f, void *l) { return 0; }
+U(EnumDisplaySettingsA, int, const char *d, uint32_t i, uint8_t *m) {
+    uint8_t w[220] = {0}; *(uint16_t *)(w + 68) = 220; if (!devmode(i, w)) return 0;
+    for (int k = 0; k < 32; k++) m[k] = (uint8_t)((uint16_t *)w)[k]; memcpy(m + 32, w + 64, 38);
+    for (int k = 0; k < 32; k++) m[70 + k] = (uint8_t)((uint16_t *)(w + 102))[k]; memcpy(m + 102, w + 166, 54); *(uint16_t *)(m + 36) = 156; return 1; }
+#endif
 /* window properties: an atom (a value below 0x10000, as VCL programs use) is named "#<atom>"; the table grows as
    needed (a program with many windows set more than the 64 it used to hold) */
 typedef struct { void *w; char n[48]; void *v; } wprop; static wprop *g_prop; static int g_nprop, g_cprop; static pthread_mutex_t g_pm = PTHREAD_MUTEX_INITIALIZER;
@@ -260,16 +315,45 @@ U(GetMessageExtraInfo, int64_t, void) { return 0; }
 U(GetDoubleClickTime, uint32_t, void) { return 500; }
 U(GetClipboardSequenceNumber, uint32_t, void) { return (uint32_t)[NSPasteboard generalPasteboard].changeCount; }
 U(SetTimer, uint64_t, w64win *w, uint64_t i, uint32_t ms, void *f) { pthread_mutex_lock(&g_m); int k = -1; for (int j = 0; j < 256; j++) { if (g_tm[j].ms && w && g_tm[j].w == w && g_tm[j].id == i) { k = j; break; } if (!g_tm[j].ms && k < 0) k = j; } if (k < 0) { pthread_mutex_unlock(&g_m); return 0; } if (!w) i = ++g_tid; if (ms < 10) ms = 10; g_tm[k].w = w; g_tm[k].id = i; g_tm[k].tid = w ? w->tid : self(); g_tm[k].f = f; g_tm[k].due = nowms() + ms; g_tm[k].ms = ms; pthread_mutex_unlock(&g_m); return i ? i : 1; }
+/* Qt's window timers (Qt 6 imports it directly): answering 0 left every QTimer unarmed, so Audacity's start-up
+   waited in an idle event loop. The tolerance only lets Windows batch wakeups; a plain timer keeps the period. */
+U(SetCoalescableTimer, uint64_t, w64win *w, uint64_t i, uint32_t ms, void *f, uint32_t tol) { return w_user32_SetTimer(w, i, ms, f); }
 U(KillTimer, int, w64win *w, uint64_t i) { pthread_mutex_lock(&g_m); int n = 0; for (int j = 0; j < 256; j++) if (g_tm[j].ms && g_tm[j].w == w && g_tm[j].id == i) { g_tm[j].ms = 0; n = 1; } pthread_mutex_unlock(&g_m); return n; }
 U(GetClipCursor, int, int32_t *r) { r[0] = r[1] = 0; r[2] = CX1; r[3] = CY1; return 1; }
 U(PtInRect, int, const int32_t *r, uint64_t p) { int x = (int)p, y = (int)(p >> 32); return x >= r[0] && x < r[2] && y >= r[1] && y < r[3]; }
 U(IntersectRect, int, int32_t *o, const int32_t *a, const int32_t *b) { o[0] = a[0] > b[0] ? a[0] : b[0]; o[1] = a[1] > b[1] ? a[1] : b[1]; o[2] = a[2] < b[2] ? a[2] : b[2]; o[3] = a[3] < b[3] ? a[3] : b[3]; return o[0] < o[2] && o[1] < o[3]; }
-U(SetWindowsHookExW, void *, int i, void *f, void *m, uint32_t t) { return (void *)1; }
-U(UnhookWindowsHookEx, int, void *h) { return 1; }
+U(SetWindowsHookExW, void *, int i, void *f, void *m, uint32_t t) {
+    (void)m; if (i != 5 || !f) return (void *)1;   /* only WH_CBT is kept; others are accepted and never called */
+    pthread_mutex_lock(&g_hkm); void *h = (void *)1; for (int k = 0; k < 64; k++) if (!g_hk[k].f) { g_hk[k].id = i; g_hk[k].f = f; g_hk[k].tid = t; g_hk[k].seq = ++g_hkseq; h = (void *)(uintptr_t)(0x4b00 + k); break; } pthread_mutex_unlock(&g_hkm);
+    return h;
+}
+U(UnhookWindowsHookEx, int, void *h) { uintptr_t k = (uintptr_t)h - 0x4b00; if (k < 64) { pthread_mutex_lock(&g_hkm); g_hk[k].f = 0; pthread_mutex_unlock(&g_hkm); } return 1; }
 U(CallNextHookEx, int64_t, void *h, int c, uint64_t w, int64_t l) { return 0; }
 U(GetRawInputDeviceList, uint32_t, void *l, uint32_t *n, uint32_t s) { *n = 0; return 0; }
 U(DestroyCursor, int, void *i) { return 1; }
 U(SetLayeredWindowAttributes, int, w64win *w, uint32_t c, uint8_t a, uint32_t f) { if (f & 2) on_main(^{ w->win.alphaValue = a / 255.0; }); return 1; }
+/* A layered window's whole picture handed over at once (Qt: translucent windows and tool tips; Qt refuses to start
+   when user32 lacks it). The position and size are applied, the source picture is copied into the window, and the
+   blend's constant alpha becomes the window's. */
+U(UpdateLayeredWindow, int, w64win *w, void *dst, const int32_t *pt, const int32_t *sz, void *srcdc, const int32_t *spt, uint32_t key, const uint8_t *blend, uint32_t f) {
+    if (!w) return 0;
+    if (pt || sz) w_user32_SetWindowPos(w, 0, pt ? pt[0] : 0, pt ? pt[1] : 0, sz ? sz[0] : 0, sz ? sz[1] : 0, 0x14 | (pt ? 0 : 2) | (sz ? 0 : 1));
+    if (srcdc && sz) {
+        void *dc = w_user32_GetDC(w);
+        WINAPI64 int (*blt)(void *, int, int, int, int, void *, int, int, uint32_t) = (WINAPI64 int (*)(void *, int, int, int, int, void *, int, int, uint32_t))w64_native_fn("gdi32.dll", "BitBlt");
+        if (dc && blt) blt(dc, 0, 0, sz[0], sz[1], srcdc, spt ? spt[0] : 0, spt ? spt[1] : 0, 0xcc0020);
+        if (dc) w_user32_ReleaseDC(w, dc);
+    }
+    if (blend && (f & 2) == 0) { uint8_t al = blend[2]; on_main(^{ w->win.alphaValue = al / 255.0; }); }
+    return 1;
+}
+/* UPDATELAYEREDWINDOWINFO: cbSize, hdcDst, pptDst, psize, hdcSrc, pptSrc, crKey, pblend, dwFlags, prcDirty (Qt splash screens) */
+U(UpdateLayeredWindowIndirect, int, w64win *w, const uint8_t *i) {
+    if (!i) return 0;
+#define F(o, T) (*(T const *)(i + (o)))
+    return w_user32_UpdateLayeredWindow(w, F(8, void *), F(16, const int32_t *), F(24, const int32_t *), F(32, void *), F(40, const int32_t *), F(48, uint32_t), F(56, const uint8_t *), F(64, uint32_t) & ~4u);
+#undef F
+}
 U(SetWindowRgn, int, void *w, void *r, int d) { return 1; }
 U(FlashWindowEx, int, void *i) { return 0; }
 static uint32_t msgwait(uint32_t n, void **h, int all, uint32_t ms) { void *w64_native_fn(const char *, const char *); WINAPI64 uint32_t (*wf)(uint32_t, void **, int, uint32_t) = w64_native_fn("KERNEL32.dll", "WaitForMultipleObjects"); uint64_t t = ms == ~0u ? ~0ull : nowms() + ms; for (;;) { if (mine()) return n; if (n) { uint32_t r = wf(n, h, all, 5); if (r != 258) return r; } else { pthread_mutex_lock(&g_m); qwait(5); pthread_mutex_unlock(&g_m); } plug_wait_hook(); if (nowms() >= t) return mine() ? n : 258; } }
@@ -291,3 +375,117 @@ U(GetDpiForWindow, uint32_t, void *w) { return 96; }
 U(GetDpiForSystem, uint32_t, void) { return 96; }
 U(MapVirtualKeyA, uint32_t, uint32_t c, uint32_t t) { return w_user32_MapVirtualKeyW(c, t); }
 U(MessageBeep, int, uint32_t t) { return 1; }
+#include "mdi.h"
+
+/* ---- the screen as a picture. A BitBlt from the screen DC (GetDC(NULL), the desktop window) copies what is on the
+   display, in Windows screen coordinates (points, top-left origin): Qt's QScreen::grabWindow, so Flameshot and every
+   screenshot or colour-picker tool, read it this way and got nothing. ScreenCaptureKit is found at run time (macOS 14
+   has the one-shot capture; 13 falls back to CGDisplayCreateImage), so nothing more is linked. macOS asks the user
+   for Screen Recording permission the first time; without it the picture holds only the desktop background. */
+#include <dlfcn.h>
+@protocol W64SCContent - (NSArray *)displays; @end
+@protocol W64SCDisplay - (uint32_t)displayID; @end
+@protocol W64SCFilter - (id)initWithDisplay:(id)d excludingWindows:(NSArray *)w; @end
+@protocol W64SCConfig - (void)setWidth:(size_t)w; - (void)setHeight:(size_t)h; - (void)setShowsCursor:(BOOL)b; @end
+@protocol W64SCShots + (void)captureImageWithFilter:(id)f configuration:(id)c completionHandler:(void (^)(CGImageRef, NSError *))h; @end
+@protocol W64SCList + (void)getShareableContentWithCompletionHandler:(void (^)(id, NSError *))h; @end
+static CGImageRef screen_image(int W, int H) {
+    __block CGImageRef img = 0;
+    Class mgr = NSClassFromString(@"SCScreenshotManager");
+    if (!mgr) { dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", RTLD_LAZY); mgr = NSClassFromString(@"SCScreenshotManager"); }
+    Class list = NSClassFromString(@"SCShareableContent");
+    if (mgr && list) {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0); __block id disp = nil; uint32_t main = CGMainDisplayID();
+        [(Class<W64SCList>)list getShareableContentWithCompletionHandler:^(id c, NSError *e) {
+            for (id d in [(id<W64SCContent>)c displays]) if (!disp || [(id<W64SCDisplay>)d displayID] == main) disp = d;
+            [disp retain]; dispatch_semaphore_signal(sem); }];
+        if (!dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) && disp) {
+            id f = [(id<W64SCFilter>)[NSClassFromString(@"SCContentFilter") alloc] initWithDisplay:disp excludingWindows:@[]];
+            id cf = [NSClassFromString(@"SCStreamConfiguration") new];
+            [(id<W64SCConfig>)cf setWidth:(size_t)W]; [(id<W64SCConfig>)cf setHeight:(size_t)H]; [(id<W64SCConfig>)cf setShowsCursor:NO];
+            [(Class<W64SCShots>)mgr captureImageWithFilter:f configuration:cf completionHandler:^(CGImageRef i, NSError *e) { if (i) img = CGImageRetain(i); dispatch_semaphore_signal(sem); }];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+            [f release]; [cf release];
+        }
+        [disp release]; dispatch_release(sem);
+    }
+    if (!img) { CGImageRef (*cdi)(uint32_t) = (CGImageRef (*)(uint32_t))dlsym(RTLD_DEFAULT, "CGDisplayCreateImage"); if (cdi) img = cdi(CGMainDisplayID()); }
+    return img;
+}
+/* one picture serves the BitBlts of one grab (a program copies the screen in pieces); 150 ms later it is taken again */
+int w64_screen_pixels(uint32_t **px, int *W, int *H) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static uint32_t *buf; static int bw, bh; static uint64_t at;
+    NSSize sz = w64_screen(); int w = (int)sz.width, h = (int)sz.height; if (w <= 0 || h <= 0) return 0;
+    pthread_mutex_lock(&mu);
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!buf || bw != w || bh != h || now - at > 150000000ull) {
+        CGImageRef img = screen_image(w, h);
+        if (!img) { pthread_mutex_unlock(&mu); return 0; }
+        if (bw != w || bh != h) { free(buf); buf = calloc((size_t)w * h, 4); bw = w; bh = h; }
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef cx = CGBitmapContextCreate(buf, w, h, 8, (size_t)w * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        if (cx) { CGContextDrawImage(cx, CGRectMake(0, 0, w, h), img); CGContextRelease(cx); }
+        CGColorSpaceRelease(cs); CGImageRelease(img);
+        for (size_t i = 0; i < (size_t)w * h; i++) buf[i] |= 0xff000000u;
+        at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    }
+    *px = buf; *W = bw; *H = bh; pthread_mutex_unlock(&mu); return 1;
+}
+
+#ifndef DAISY_W32
+/* ---- notification-area ("tray") icons become menu-bar items. A tray-only program (Flameshot, sync and clipboard
+   tools) had no way in at all: Shell_NotifyIcon answered yes and showed nothing. A click is sent back to the
+   program's window as the callback message it asked for, in the form its NIM_SETVERSION chose (version 4: the event
+   in lParam's low word, the icon id in its high word, the pointer position in wParam; older: id in wParam, the
+   mouse message in lParam), so the program opens its own menu or window as it does on Windows. */
+@interface W64Tray : NSObject { @public w64win *w; uint32_t uid, msg, ver; NSStatusItem *si; } @end
+@implementation W64Tray
+- (void)post:(uint32_t)ev at:(const int32_t *)p {
+    if (!W(w) || !msg) return;
+    if (ver >= 4) w_user32_PostMessageW(w, msg, (uint64_t)(uint16_t)p[0] | (uint64_t)(uint16_t)p[1] << 16, (int64_t)(ev | uid << 16));
+    else w_user32_PostMessageW(w, msg, uid, ev);
+}
+- (void)click:(id)sender {
+    NSEvent *e = NSApp.currentEvent; int32_t p[2]; w_user32_GetCursorPos(p);
+    int right = e.type == NSEventTypeRightMouseUp || e.type == NSEventTypeRightMouseDown || (e.modifierFlags & NSEventModifierFlagControl);
+    if (right) { [self post:0x204 at:p]; [self post:0x205 at:p]; if (ver >= 3) [self post:0x7B at:p]; }   /* R down, R up, WM_CONTEXTMENU */
+    else { [self post:0x201 at:p]; [self post:0x202 at:p]; if (ver >= 4) [self post:0x400 at:p]; }        /* L down, L up, NIN_SELECT */
+}
+@end
+static W64Tray *g_tray[32];
+static NSImage *tray_img(gobj *ic) {
+    if ((uint64_t)ic <= 0x10000 || (uint64_t)ic >= 0xffff800000000000ull || ic->kind != 8 || !ic->px || ic->w <= 0 || ic->h <= 0) return nil;
+    int w = ic->w, h = ic->h;
+    NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:0 pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:w * 4 bitsPerPixel:32];
+    uint8_t *d = r.bitmapData; for (int i = 0; i < w * h; i++) { uint32_t v = ic->px[i]; d[4*i] = v >> 16; d[4*i+1] = v >> 8; d[4*i+2] = v; d[4*i+3] = v >> 24; }
+    NSImage *im = [[NSImage alloc] initWithSize:NSMakeSize(18, 18)]; [im addRepresentation:r]; return im;
+}
+W64(shell32, Shell_NotifyIconW, int, uint32_t m, const uint8_t *d) {
+    if (!d) return 0;
+    uint32_t cb, uid, fl, cbm; w64win *w; gobj *ic; memcpy(&cb, d, 4); memcpy(&w, d + 8, 8); memcpy(&uid, d + 16, 4); memcpy(&fl, d + 20, 4); memcpy(&cbm, d + 24, 4); memcpy(&ic, d + 32, 8);
+    if (getenv("W64_TRACE")) fprintf(stderr, "w64: Shell_NotifyIcon %u id %u flags %#x icon %p\n", m, uid, fl, (void *)ic);
+    __block int ok = 0;
+    on_main(^{
+        int k = -1, fr = -1;
+        for (int i = 0; i < 32; i++) { if (g_tray[i] && g_tray[i]->w == w && g_tray[i]->uid == uid) k = i; if (!g_tray[i] && fr < 0) fr = i; }
+        if (m == 0 && k < 0) {                                         /* NIM_ADD */
+            if (fr < 0) return;
+            W64Tray *t = [W64Tray new]; t->w = w; t->uid = uid; t->si = [[[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength] retain];   /* the bar does not keep it */
+            t->si.button.target = t; t->si.button.action = @selector(click:); [t->si.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+            t->si.button.imageScaling = NSImageScaleProportionallyUpOrDown; g_tray[fr] = t; k = fr;
+        } else if (m == 0) return;                                     /* already there: Windows refuses a second add */
+        if (k < 0) return;
+        W64Tray *t = g_tray[k];
+        if (m == 2) { [[NSStatusBar systemStatusBar] removeStatusItem:t->si]; [t->si release]; [t release]; g_tray[k] = nil; ok = 1; return; }   /* NIM_DELETE */
+        if (m == 4) { uint32_t v = 0; if (cb > 820) memcpy(&v, d + 816, 4); t->ver = v; ok = 1; return; }          /* NIM_SETVERSION */
+        if (m == 3) { ok = 1; return; }                                /* NIM_SETFOCUS */
+        if (fl & 1) t->msg = cbm;                                      /* NIF_MESSAGE */
+        if (fl & 2) { NSImage *im = tray_img(ic); if (im) t->si.button.image = im; else if (!t->si.button.image) t->si.button.title = @"●"; }   /* NIF_ICON */
+        if (fl & 4) { uint16_t tip[129]; memcpy(tip, d + 40, 256); tip[128] = 0; int n = 0; while (n < 128 && tip[n]) n++; t->si.button.toolTip = [NSString stringWithCharacters:tip length:n]; }
+        if (fl & 8) { uint32_t st, sm; memcpy(&st, d + 296, 4); memcpy(&sm, d + 300, 4); if (sm & 1) t->si.visible = !(st & 1); }   /* NIS_HIDDEN */
+        ok = 1;
+    });
+    return ok;
+}
+#endif
+

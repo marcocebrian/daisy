@@ -26,10 +26,50 @@
 #define DAISY_W32 1
 #include "../w64/w64.h"
 
-#define W32_SX(v) ((uint32_t)(v) >= 0xc0000000u ? (uint64_t)(int64_t)(int32_t)(uint32_t)(v) : (uint64_t)(uint32_t)(v))
+/* a function, not a macro: as a macro it evaluated its argument twice, so W32_PX(pe2_callback(...)) ran every program
+   callback twice on x86-64 (WinMerge's PNG stream was read to its end by the first IStream::Read, the second got 0 bytes) */
+static inline uint64_t W32_SX(uint32_t v) { return v >= 0xc0000000u ? (uint64_t)(int64_t)(int32_t)v : (uint64_t)v; }
+/* A 32-bit value that may be a pointer, widened for the 64-bit layer. On x86-64 guest memory is the low 4 GB, so it
+   is W32_SX. On arm64 guest memory is the 4 GB window at pe2_mem (4 GB aligned), so a pointer is pe2_mem | v: its low
+   32 bits stay v, so LOWORD/HIWORD and (int) views of a value that was not a pointer still read the same.
+   MAKEINTRESOURCE ids (below 64 KB) and negative values (HWND_TOPMOST) stay what they are. */
+#ifdef __aarch64__
+static inline uint64_t W32_PX(uint32_t v) { return v >= 0xc0000000u ? (uint64_t)(int64_t)(int32_t)v : v < 0x10000u ? v : (uint64_t)(uintptr_t)pe2_mem | v; }
+/* a 64-bit value that cannot become 32 bits: above 4 GB, not negative, not in the guest window */
+static inline int W32_HI(uint64_t v) { return v >> 32 && (v >> 32) != 0xffffffffu && v - (uint64_t)(uintptr_t)pe2_mem >= 0x100000000ull; }
+/* a guest address in either form (a widened pointer comes back as pe2_mem | v) */
+static inline uintptr_t W32_G(uintptr_t p) { return p - (uintptr_t)pe2_mem < 0x100000000ull ? (uint32_t)p : p; }
+#else
+#define W32_PX(v) W32_SX(v)
+#define W32_HI(v) ((uint64_t)(v) >> 32 && ((uint64_t)(v) >> 32) != 0xffffffffu)
+#define W32_G(p) (p)
+#endif
 typedef WINAPI64 uint64_t (*fn16)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef WINAPI64 int64_t (*wproc64)(void *, uint32_t, uint64_t, int64_t);
+#ifdef __aarch64__
+/* arm64 has no ms_abi, and its stack arguments are packed by size, so a call with sixteen 8-byte integers reaches a
+   function's ninth and later arguments at the wrong offsets once two of them are narrower (StretchBlt, CreateFontA).
+   Each window-layer function has a typed invoker made by tools/a64thunks.py --invokers; fn16 is only the fallback. */
+typedef struct { void *fn; uint64_t (*inv)(const uint64_t *); } a64_inv;
+static const a64_inv *g_inv; static unsigned long g_ninv;
+static int inv_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_inv *)a)->fn, y = (uintptr_t)((const a64_inv *)b)->fn; return x < y ? -1 : x > y; }
+static void inv_init(void) {
+    extern const struct mach_header_64 _mh_execute_header; unsigned long n;
+    const a64_inv *t = (const void *)getsectiondata(&_mh_execute_header, "__DATA", "a64inv", &n);
+    a64_inv *s = malloc(n ? n : 1); if (n) memcpy(s, t, n); g_ninv = n / sizeof *t; qsort(s, g_ninv, sizeof *s, inv_cmp); g_inv = s;
+}
+static uint64_t call16(void *fn, const uint64_t *x) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, inv_init);
+    unsigned long lo = 0, hi = g_ninv;
+    while (lo < hi) { unsigned long mid = (lo + hi) / 2; if ((uintptr_t)g_inv[mid].fn < (uintptr_t)fn) lo = mid + 1; else hi = mid; }
+    if (lo < g_ninv && g_inv[lo].fn == fn) return g_inv[lo].inv(x);
+    return ((fn16)fn)(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]);
+}
+#define CALL16(fn, x) call16((fn), (x))
+#else
+#define CALL16(fn, x) ((fn16)(fn))((x)[0], (x)[1], (x)[2], (x)[3], (x)[4], (x)[5], (x)[6], (x)[7], (x)[8], (x)[9], (x)[10], (x)[11], (x)[12], (x)[13], (x)[14], (x)[15])
+#endif
 
 static void once_log(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void once_log(const char *key, const char *fmt, ...) {
@@ -52,6 +92,7 @@ static lay g_lays[] = {
     {"WNDCLASS", "i p i i p p p p p p"},
     {"WNDCLASSEX", "z i p i i p p p p p p p"},
     {"CREATESTRUCT", "p p p p i i i i i p p i"},
+    {"BITMAPDATA", "i i i i p p"},
     {"WINDOWPOS", "p p i i i i i"},
     {"NCCALCSIZE", "12i *WINDOWPOS"},
     {"PAINTSTRUCT", "p i 4i i i 32b"},
@@ -92,6 +133,7 @@ static lay g_lays[] = {
     {"NMTVDISPINFO", "@NMHDR @TVITEM"},
     {"TBBUTTON", "i i b b p p"},
     {"TBADDBITMAP", "p p"},
+    {"COMBOBOXEXITEM", "i p p i i i i i p"},
     {"TBREPLACEBITMAP", "p p p p i"},
     {"TBBUTTONINFO", "z i i i b b w p p i"},
     {"NMTOOLBAR", "@NMHDR i @TBBUTTON i p 4i"},
@@ -180,16 +222,16 @@ static void conv(const lay *l, const uint8_t *src, int src64, uint8_t *dst, int 
                 memcpy(d, &v, 4);
             } break;   /* syncing back never changes the original's cbSize */
         case 'p': if (src64) { uint64_t v; memcpy(&v, s, 8); uint32_t t = (uint32_t)v;
-                if (v >> 32 && (v >> 32) != 0xffffffffu) once_log(l->name, "%s: a pointer field above 4 GB (%#llx) was cut to 32 bits", l->name, (unsigned long long)v);
-                memcpy(d, &t, 4); } else { uint32_t t; memcpy(&t, s, 4); uint64_t v = W32_SX(t); memcpy(d, &v, 8); } break;
+                if (W32_HI(v)) once_log(l->name, "%s: a pointer field above 4 GB (%#llx) was cut to 32 bits", l->name, (unsigned long long)v);
+                memcpy(d, &t, 4); } else { uint32_t t; memcpy(&t, s, 4); uint64_t v = W32_PX(t); memcpy(d, &v, 8); } break;
         case '@': conv(f->sub, s, src64, d, fresh, orig_is_src); break;
         case '*': {
-            uint64_t sp = 0, dp = 0; if (src64) memcpy(&sp, s, 8); else memcpy(&sp, s, 4);
+            uint64_t sp = 0, dp = 0; if (src64) memcpy(&sp, s, 8); else { memcpy(&sp, s, 4); sp = sp ? W32_PX((uint32_t)sp) : 0; }
             if (fresh) {
                 if (sp) { uint8_t *c = ar_get(src64 ? f->sub->s32 : f->sub->s64); conv(f->sub, (const uint8_t *)(uintptr_t)sp, src64, c, 1, orig_is_src); dp = (uint64_t)(uintptr_t)c; }
                 if (src64) { uint32_t t = (uint32_t)dp; memcpy(d, &t, 4); } else memcpy(d, &dp, 8);
             } else {
-                if (src64) memcpy(&dp, d, 4); else memcpy(&dp, d, 8);
+                if (src64) { memcpy(&dp, d, 4); dp = dp ? W32_PX((uint32_t)dp) : 0; } else memcpy(&dp, d, 8);
                 if (sp && dp && sp != dp) conv(f->sub, (const uint8_t *)(uintptr_t)sp, src64, (uint8_t *)(uintptr_t)dp, 0, orig_is_src);
             }
             break; }
@@ -265,6 +307,8 @@ static const mrule g_mr[] = {
     {0x110d, 0x110d, "SysTreeView32", "TVITEMEX", 0}, {0x113f, 0x113f, "SysTreeView32", "TVITEMEX", 0},
     {0x1111, 0x1111, "SysTreeView32", "TVHITTESTINFO", M_OUT}, {0x1115, 0x1115, "SysTreeView32", "TVSORTCB", 0},
     {0x1104, 0x1104, "SysTreeView32", "TVRECT", M_OUT | M_RAW16},
+    /* ComboBoxEx: CBEM_INSERTITEMA/W, CBEM_SETITEMA/W */
+    {0x401, 0x401, "ComboBoxEx32", "COMBOBOXEXITEM", 0}, {0x40b, 0x40c, "ComboBoxEx32", "COMBOBOXEXITEM", 0}, {0x405, 0x405, "ComboBoxEx32", "COMBOBOXEXITEM", 0},
     /* toolbar */
     {0x414, 0x414, "ToolbarWindow32", "TBBUTTON", M_ARR}, {0x444, 0x444, "ToolbarWindow32", "TBBUTTON", M_ARR},
     {0x415, 0x415, "ToolbarWindow32", "TBBUTTON", 0}, {0x443, 0x443, "ToolbarWindow32", "TBBUTTON", 0},
@@ -311,7 +355,7 @@ static const nrule g_nr[] = {
 static void *nfn(const char *dll, const char *name);
 static int cls_of(uint64_t h, char *o, int n) {
     static WINAPI64 int (*gc)(void *, char *, int); if (!gc) gc = nfn("user32.dll", "GetClassNameA");
-    o[0] = 0; return h && gc ? gc((void *)(uintptr_t)h, o, n) : 0;
+    o[0] = 0; return h && gc ? gc((void *)(uintptr_t)W32_PX((uint32_t)h), o, n) : 0;
 }
 
 /* The built-in control class whose procedure a native procedure is. A program superclasses the controls (VCL's
@@ -375,14 +419,18 @@ void *w32_proc(void *native) {
     uint32_t a = pe2_native_addr("user32.dll", nm); g_wpfn[g_nwp] = native; g_wpaddr[g_nwp++] = a;
     pthread_mutex_unlock(&g_wpm); return (void *)(uintptr_t)a;
 }
-static void *wp_native(uintptr_t p) { if (p >> 32) return 0; for (int i = 0; i < g_nwp; i++) if (g_wpaddr[i] == (uint32_t)p) return g_wpfn[i]; return 0; }
+static void *wp_native(uintptr_t p) { p = W32_G(p); if (p >> 32) return 0; for (int i = 0; i < g_nwp; i++) if (g_wpaddr[i] == (uint32_t)p) return g_wpfn[i]; return 0; }
+#ifdef __aarch64__
+static int is_stub(uintptr_t p) { return p - PE2_STUBS < 16u * 16384; }   /* on arm64 a native's stub is a guest address */
+#else
 extern uint8_t pe2_native_tab[];
 static int is_stub(uintptr_t p) { return p >= (uintptr_t)pe2_native_tab && p < (uintptr_t)pe2_native_tab + 16 * 16384; }
+#endif
 /* the program's code (its rewritten code, or an original address below the stub area) or one of its imports (a
    32-bit entry) */
 static int is_guest(uintptr_t p) {
     static uint64_t lo, hi; if (!hi) { unsigned long sz = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__text", &sz); lo = (uint64_t)(uintptr_t)t; hi = lo + sz; }
-    if (!p) return 0;
+    p = W32_G(p); if (!p) return 0;
     if (p >= lo && p < hi) return is_stub(p) || pe2_is_program_code(p);   /* our own functions are the rest of the text */
     return p < 0x100000000ull;   /* original addresses and thunks the program built in its memory */
 }
@@ -390,11 +438,11 @@ static int is_guest(uintptr_t p) {
 /* a message from the program to one of our procedures (or default procedures) */
 static uint64_t msg_in(void *fn, uint32_t h, uint32_t m, uint32_t wp, uint32_t lp) {
     if (!fn) return 0;
-    cvset s; cv_begin(&s); uint64_t w = W32_SX(wp), l = W32_SX(lp);
+    cvset s; cv_begin(&s); uint64_t w = W32_PX(wp), l = W32_PX(lp);
     msg_conv(&s, 1, h, m, &w, &l, proc_class(fn));
-    int64_t r = ((wproc64)fn)((void *)(uintptr_t)h, m, w, (int64_t)l);
+    int64_t r = ((wproc64)fn)((void *)(uintptr_t)W32_PX(h), m, w, (int64_t)l);
     cv_end(&s);
-    if ((uint64_t)r >> 32 && ((uint64_t)r >> 32) != 0xffffffffu) once_log("ret", "message %#x returned a value above 4 GB (%#llx)", m, (unsigned long long)r);
+    if (W32_HI((uint64_t)r)) once_log("ret", "message %#x returned a value above 4 GB (%#llx)", m, (unsigned long long)r);
     return (uint32_t)r;
 }
 /* a message from us to one of the program's procedures */
@@ -405,23 +453,42 @@ int64_t w32_wcall(void *proc, void *h, uint32_t m, uint64_t wp, int64_t lp) {
     if (!pe2_teb) { once_log("wcall-main", "message %#x for a program procedure on a thread without one", m); return 0; }
     cvset s; cv_begin(&s); uint64_t w = wp, l = (uint64_t)lp;
     msg_conv(&s, 0, (uint64_t)(uintptr_t)h, m, &w, &l, 0);
-    if (l >> 32 && (l >> 32) != 0xffffffffu) once_log("lp", "message %#x: lparam %#llx is above 4 GB", m, (unsigned long long)l);
+    if (W32_HI(l)) once_log("lp", "message %#x: lparam %#llx is above 4 GB", m, (unsigned long long)l);
     uint32_t a[4] = {(uint32_t)(uintptr_t)h, m, (uint32_t)w, (uint32_t)l};
     uint64_t r = pe2_callback((uint32_t)p, a, 4);
     cv_end(&s);
-    return (int64_t)W32_SX(r);
+    return (int64_t)W32_PX((uint32_t)r);   /* an LRESULT can be a handle (WM_CTLCOLOR*) */
 }
 uint64_t w32_gcall(void *fn, int n, const uint64_t *args) {
     uintptr_t p = (uintptr_t)fn;
     if (!is_guest(p)) { once_log("gcall-native", "callback %#lx is not program code", (unsigned long)p); return 0; }
     if (!pe2_teb) { once_log("gcall-main", "a program callback on a thread without one"); return 0; }
     uint32_t a[16]; if (n > 16) n = 16;
-    for (int i = 0; i < n; i++) { a[i] = (uint32_t)args[i]; if (args[i] >> 32 && (args[i] >> 32) != 0xffffffffu) once_log("gcall-arg", "callback argument %d above 4 GB (%#llx)", i, (unsigned long long)args[i]); }
-    return W32_SX(pe2_callback((uint32_t)p, a, (uint32_t)n));
+    for (int i = 0; i < n; i++) { a[i] = (uint32_t)args[i]; if (W32_HI(args[i])) once_log("gcall-arg", "callback argument %d above 4 GB (%#llx)", i, (unsigned long long)args[i]); }
+    /* one of our own natives (a COM method of an object we made: the stream GDI+ reads): call it directly. Through
+       pe2_callback its stub ran twice, and the second IStream::Read found the stream already at its end */
+    if (is_stub(W32_G(p))) { pe2_fn nf = pe2_native_at((uint32_t)W32_G(p)); if (nf) return W32_PX((uint32_t)nf(a)); }
+    return W32_PX(pe2_callback((uint32_t)W32_G(p), a, (uint32_t)n));
+}
+/* a WH_CBT hook in the program, called with HCBT_CREATEWND: the CREATESTRUCT goes down to its 32-bit layout as for
+   WM_NCCREATE, inside a 32-bit CBT_CREATEWND { lpcs, hwndInsertAfter } (MFC attaches its window object here) */
+/* a 32-bit value the program stored (a COM vtable entry, say), widened to the 64-bit layer's pointer form */
+uint64_t w32_px(uint32_t v) { return W32_PX(v); }
+void *w32_low(const void *p, size_t n);
+int64_t w32_cbtcall(void *fn, int code, void *h, uint64_t *cs) {
+    uintptr_t p = (uintptr_t)fn; if (!is_guest(p) || !pe2_teb) return 0;
+    cvset s; cv_begin(&s); uint64_t w = 0, l = (uint64_t)(uintptr_t)cs; msg_conv(&s, 0, (uint64_t)(uintptr_t)h, 0x81, &w, &l, 0);
+    uint32_t cc[2] = {(uint32_t)l, 0}; uint32_t *lc = w32_low(cc, sizeof cc);
+    uint32_t a[3] = {(uint32_t)code, (uint32_t)(uintptr_t)h, (uint32_t)(uintptr_t)lc};
+    uint64_t r = pe2_callback((uint32_t)W32_G(p), a, 3); cv_end(&s); return (int64_t)(int32_t)r;
 }
 /* a copy below 4 GB of a buffer a callback reads (only needed when the buffer is on a stack above it) */
 void *w32_low(const void *p, size_t n) {
+#ifdef __aarch64__
+    if ((uintptr_t)p - (uintptr_t)pe2_mem < 0x100000000ull) return (void *)p;
+#else
     if ((uintptr_t)p < 0x100000000ull) return (void *)p;
+#endif
     static __thread uint8_t *ring[8]; static __thread int k;
     if (n > 4096) { void *c = lo_alloc((uint32_t)n, 0); memcpy(c, p, n); once_log("low", "a %zu-byte callback buffer was copied to the heap", n); return c; }
     int i = k++ & 7; if (!ring[i]) ring[i] = lo_alloc(4096, 0);
@@ -429,7 +496,7 @@ void *w32_low(const void *p, size_t n) {
 }
 
 /* ================= the generic 32-bit entry ================= */
-enum { T_PLAIN, T_SX, T_M8, T_S8, T_M16, T_S16, T_PT, T_PP };
+enum { T_PLAIN, T_SX, T_M8, T_S8, T_M16, T_S16, T_PT, T_PP, T_PX };
 typedef struct { const char *fn; int arg; const char *lay; int out; int cnt; } fconv;
 static const fconv g_fc[] = {
     {"RegisterClassW", 0, "WNDCLASS", 0}, {"RegisterClassA", 0, "WNDCLASS", 0},
@@ -450,6 +517,7 @@ static const fconv g_fc[] = {
     {"ChooseFontW", 0, "CHOOSEFONT", 1}, {"ChooseFontA", 0, "CHOOSEFONT", 1},
     {"SHBrowseForFolderW", 0, "BROWSEINFO", 1}, {"SHBrowseForFolderA", 0, "BROWSEINFO", 1},
     {"ShellExecuteExW", 0, "SHELLEXECUTEINFO", 1}, {"ShellExecuteExA", 0, "SHELLEXECUTEINFO", 1},
+    {"GdipBitmapLockBits", 4, "BITMAPDATA", 1}, {"GdipBitmapUnlockBits", 1, "BITMAPDATA", 0},
 };
 /* functions whose POINT argument is passed by value (two 32-bit stack slots, one 64-bit register) */
 static const char *const g_ptfn[] = {"WindowFromPoint", "ChildWindowFromPoint", "ChildWindowFromPointEx", "RealChildWindowFromPoint",
@@ -464,7 +532,7 @@ static w32_desc **g_descs; static unsigned long g_ndesc;
 
 static int ptype(const char *s, int n, int is_pt_fn) {
     char t[96]; int k = 0; for (int i = 0; i < n && k < 95; i++) t[k++] = s[i]; t[k] = 0;
-    if (strchr(t, '(')) return T_SX;                                     /* a function pointer */
+    if (strchr(t, '(')) return T_PX;                                     /* a function pointer */
     int e = k; while (e > 0 && (t[e - 1] == ' ')) e--; t[e] = 0;
     int b = e; while (b > 0 && (isalnum((unsigned char)t[b - 1]) || t[b - 1] == '_')) b--;
     if (b > 0) t[b] = 0;                                                  /* drop the parameter's name */
@@ -472,7 +540,7 @@ static int ptype(const char *s, int n, int is_pt_fn) {
     char *p = t; while (*p == ' ') p++;
     if (!strncmp(p, "const ", 6)) p += 6;
     if (strstr(p, "**") || !strcmp(p, "uint64_t *") || !strcmp(p, "int64_t *")) return T_PP;
-    if (strchr(p, '*')) return T_SX;                                     /* pointers: HWND_TOPMOST and MAKEINTRESOURCE values stay what they are */
+    if (strchr(p, '*')) return T_PX;                                     /* pointers: HWND_TOPMOST and MAKEINTRESOURCE values stay what they are */
     if (!strcmp(p, "int64_t") || !strcmp(p, "intptr_t") || !strcmp(p, "long") || !strcmp(p, "ssize_t")) return T_SX;
     if (!strcmp(p, "uint64_t")) return is_pt_fn ? T_PT : T_SX;
     if (!strcmp(p, "uint8_t") || !strcmp(p, "unsigned char") || !strcmp(p, "bool")) return T_M8;
@@ -481,7 +549,7 @@ static int ptype(const char *s, int n, int is_pt_fn) {
     if (!strcmp(p, "int16_t") || !strcmp(p, "short")) return T_S16;
     if (!strcmp(p, "float") || !strcmp(p, "double")) { fprintf(stderr, "w32: floating-point argument not supported (%s)\n", s); return T_PLAIN; }
     if (!strcmp(p, "int") || !strcmp(p, "uint32_t") || !strcmp(p, "int32_t") || !strcmp(p, "unsigned") || !strcmp(p, "long long")) return T_PLAIN;
-    return T_SX;                                                          /* a typedef'd pointer (wndproc, subp, ...) */
+    return T_PX;                                                          /* a typedef'd pointer (wndproc, subp, ...) */
 }
 static void desc_prepare(w32_desc *d, w32_reg *r) {
     if (g_ncv >= 4096) { fprintf(stderr, "w32: too many window-layer functions\n"); _exit(74); }
@@ -507,6 +575,15 @@ static void desc_prepare(w32_desc *d, w32_reg *r) {
     for (size_t i = 0; i < sizeof g_ppcnt / sizeof *g_ppcnt; i++) if (!strcmp(g_ppcnt[i].fn, d->name)) c->cnt[g_ppcnt[i].arg] = (int8_t)g_ppcnt[i].cnt;
     c->rt = !d->ret || !d->ret[0] ? 0 : strchr(d->ret, '*') ? 1 : !strcmp(d->ret, "void") ? 2 : !strcmp(d->ret, "uint16_t") ? 3 : !strcmp(d->ret, "int16_t") ? 4 : 0;
     d->nargs = c->np; r->argbytes = 4u * (uint32_t)slots;
+    /* The argument bytes the caller's stdcall expects come from Windows, not from our parameter list: a stub written
+       with no parameters (user32.m's NON/YES1: RegisterTouchWindow, ...) popped nothing, and the program's stack
+       stayed 8 bytes low. SDL's SetupWindowData then returned through its window height (AssaultCube: "indirect
+       branch to 0x438"). */
+    int32_t want = d->sig && d->sig[0] != '#' ? pe2_api_bytes(d->dll, d->name) : -1;
+    if (want >= 0 && (uint32_t)want != r->argbytes) {
+        if (getenv("PE2_TRACE")) fprintf(stderr, "w32: %s!%s pops %d bytes (its parameter list has %u)\n", d->dll, d->name, want, r->argbytes);
+        r->argbytes = (uint32_t)want;
+    }
 }
 /* runs before main: the loader reads each entry's argument byte count when it starts */
 __attribute__((constructor)) static void w32_prepare_all(void) {
@@ -533,10 +610,11 @@ uint64_t w32_invoke(w32_desc *d, uint32_t *a) {
         uint32_t v = a[s++];
         switch (c->t[i]) {
         case T_PT: x[i] = v | (uint64_t)a[s++] << 32; break;
-        case T_SX: case T_PP: x[i] = W32_SX(v); break;
+        case T_SX: x[i] = W32_SX(v); break;
+        case T_PX: case T_PP: x[i] = W32_PX(v); break;
         case T_M8: x[i] = v & 0xff; break; case T_S8: x[i] = (uint32_t)(int32_t)(int8_t)v; break;
         case T_M16: x[i] = v & 0xffff; break; case T_S16: x[i] = (uint32_t)(int32_t)(int16_t)v; break;
-        default: x[i] = v; if (c->sl[i]) x[i] = W32_SX(v); break;
+        default: x[i] = v; if (c->sl[i]) x[i] = W32_PX(v); break;
         }
         if (c->t[i] == T_PP || c->sl[i]) need = 1;
     }
@@ -548,22 +626,22 @@ uint64_t w32_invoke(w32_desc *d, uint32_t *a) {
             if (c->t[i] == T_PP && x[i]) {
                 int n = c->cnt[i] >= 0 ? (int)(uint32_t)x[c->cnt[i]] : 1; if (n <= 0) continue; if (n > 4096) n = 4096;
                 po[i] = (uint32_t *)(uintptr_t)x[i]; pn[i] = n; pp[i] = ar_get(8u * (uint32_t)n);
-                for (int k = 0; k < n; k++) pp[i][k] = W32_SX(po[i][k]);
+                for (int k = 0; k < n; k++) pp[i][k] = W32_PX(po[i][k]);
                 x[i] = (uint64_t)(uintptr_t)pp[i];
             }
         }
-        uint64_t r = ((fn16)d->fn)(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]);
+        uint64_t r = CALL16(d->fn, x);
         for (int i = 0; i < c->np; i++) if (po[i]) for (int k = 0; k < pn[i]; k++) {
-            if (pp[i][k] >> 32 && (pp[i][k] >> 32) != 0xffffffffu) once_log(d->name, "%s: a returned pointer above 4 GB (%#llx)", d->name, (unsigned long long)pp[i][k]);
+            if (W32_HI(pp[i][k])) once_log(d->name, "%s: a returned pointer above 4 GB (%#llx)", d->name, (unsigned long long)pp[i][k]);
             po[i][k] = (uint32_t)pp[i][k]; }
         cv_end(&cs);
         x[0] = r; goto ret;
     }
 call:
-    x[0] = ((fn16)d->fn)(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]);
+    x[0] = CALL16(d->fn, x);
 ret:
     switch (c->rt) {
-    case 1: if (x[0] >> 32) once_log(d->name, "%s returned a pointer above 4 GB (%#llx)", d->name, (unsigned long long)x[0]); return (uint32_t)x[0];
+    case 1: if (W32_HI(x[0])) once_log(d->name, "%s returned a pointer above 4 GB (%#llx)", d->name, (unsigned long long)x[0]); return (uint32_t)x[0];
     case 2: return 0;
     case 3: return x[0] & 0xffff;
     case 4: return (uint32_t)(int32_t)(int16_t)x[0];
@@ -628,12 +706,17 @@ NATIVE(user32, DefWindowProcW, 4) { NF(f, "user32.dll", "DefWindowProcW"); retur
 NATIVE(user32, DefWindowProcA, 4) { NF(f, "user32.dll", "DefWindowProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
 NATIVE(user32, DefDlgProcW, 4) { NF(f, "user32.dll", "DefDlgProcW"); return msg_in(f, a[0], a[1], a[2], a[3]); }
 NATIVE(user32, DefDlgProcA, 4) { NF(f, "user32.dll", "DefDlgProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
-/* MDI frames and children are not supported: their default procedures behave like DefWindowProc */
-NATIVE(user32, DefFrameProcW, 5) { once_log("mdi", "DefFrameProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcW"); return msg_in(f, a[0], a[2], a[3], a[4]); }
-NATIVE(user32, DefFrameProcA, 5) { once_log("mdi", "DefFrameProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcA"); return msg_in(f, a[0], a[2], a[3], a[4]); }
-NATIVE(user32, DefMDIChildProcW, 4) { once_log("mdi", "DefMDIChildProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcW"); return msg_in(f, a[0], a[1], a[2], a[3]); }
-NATIVE(user32, DefMDIChildProcA, 4) { once_log("mdi", "DefMDIChildProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
-NATIVE(user32, TranslateMDISysAccel, 2) { return 0; }   /* no MDI children, so no MDI accelerator applies */
+/* MDI (w64/mdi.h): the frame's default procedure also takes the client window, so it gets its own conversion */
+typedef WINAPI64 int64_t (*fproc64)(void *, void *, uint32_t, uint64_t, int64_t);
+static uint64_t frame_in(void *fn, uint32_t h, uint32_t c, uint32_t m, uint32_t wp, uint32_t lp) {
+    if (!fn) return 0; cvset s; cv_begin(&s); uint64_t w = W32_PX(wp), l = W32_PX(lp); msg_conv(&s, 1, h, m, &w, &l, 0);
+    int64_t r = ((fproc64)fn)((void *)(uintptr_t)W32_PX(h), (void *)(uintptr_t)W32_PX(c), m, w, (int64_t)l); cv_end(&s); return (uint32_t)r;
+}
+NATIVE(user32, DefFrameProcW, 5) { NF(f, "user32.dll", "DefFrameProcW"); return frame_in(f, a[0], a[1], a[2], a[3], a[4]); }
+NATIVE(user32, DefFrameProcA, 5) { NF(f, "user32.dll", "DefFrameProcA"); return frame_in(f, a[0], a[1], a[2], a[3], a[4]); }
+NATIVE(user32, DefMDIChildProcW, 4) { NF(f, "user32.dll", "DefMDIChildProcW"); return msg_in(f, a[0], a[1], a[2], a[3]); }
+NATIVE(user32, DefMDIChildProcA, 4) { NF(f, "user32.dll", "DefMDIChildProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
+NATIVE(user32, TranslateMDISysAccel, 2) { return 0; }   /* Ctrl+F4 / Ctrl+F6 reach the program's own accelerators */
 static uint64_t callwp(uint32_t *a, int ansi) {
     uintptr_t p = a[0]; if (!p) return 0;
     if (is_guest(p) && !wp_native(p)) return (uint32_t)pe2_callback((uint32_t)p, a + 1, 4);   /* the program's own procedure */
@@ -751,6 +834,16 @@ NATIVE(user32, CharPrevW, 2) { return a[1] > a[0] ? a[1] - 2 : a[0]; }
 NATIVE(user32, ActivateKeyboardLayout, 2) { return 0x04090409; }
 NATIVE(user32, LoadKeyboardLayoutW, 2) { return 0x04090409; }
 NATIVE(user32, GetKeyboardLayoutNameW, 1) { u2w("00000409", P(a[0]), 9); return 1; }
+/* the A and Ex forms SDL 1.2 uses for its key table: the layout argument is ignored (there is one) */
+NATIVE(user32, MapVirtualKeyExA, 3) { NFN(WINAPI64 uint32_t (*)(uint32_t, uint32_t), mv, "user32.dll", "MapVirtualKeyW"); return mv(a[0], a[1]); }
+NATIVE(user32, MapVirtualKeyExW, 3) { NFN(WINAPI64 uint32_t (*)(uint32_t, uint32_t), mv, "user32.dll", "MapVirtualKeyW"); return mv(a[0], a[1]); }
+NATIVE(user32, ToAsciiEx, 6) {   /* letters follow shift and caps lock in the key state, digits and space as they are */
+    uint32_t vk = a[0]; const uint8_t *ks = a[2] ? P(a[2]) : 0; int up = ks && (((ks[0x10] & 0x80) != 0) ^ (ks[0x14] & 1)); char c = 0;
+    if (vk >= 'A' && vk <= 'Z') c = up ? (char)vk : (char)(vk + 32); else if (vk >= '0' && vk <= '9') c = (char)vk; else if (vk == 0x20) c = ' ';
+    else if (vk == 0x0d) c = '\r'; else if (vk == 0x08) c = '\b'; else if (vk == 0x09) c = '\t'; else if (vk == 0x1b) c = 0x1b;
+    if (!c) return 0; *(uint16_t *)P(a[3]) = (uint8_t)c; return 1;
+}
+NATIVE(user32, ToAscii, 5) { uint32_t b[6] = {a[0], a[1], a[2], a[3], a[4], 0}; return n_user32_ToAsciiEx(b); }
 /* not inside a message sent from another thread: there is nothing to reply to */
 NATIVE(user32, ReplyMessage, 1) { return 0; }
 NATIVE(user32, CreateIcon, 7) {
@@ -1080,3 +1173,11 @@ NATIVE(imm32, ImmEscapeW, 4) { return 0; }
 NATIVE(imm32, ImmNotifyIME, 4) { return 0; }
 NATIVE(imm32, ImmSetCandidateWindow, 2) { return 0; }
 NATIVE(imm32, ImmSetCompositionStringW, 6) { return 0; }
+
+/* SHGetFileInfo(SHGFI_SYSICONINDEX) returns the system image list as its result, and programs hand that straight to a
+   list view (7-Zip's file manager crashed reading through the 1 it got). One empty list per size, made once. */
+uint32_t pe2_sys_imagelist(int small) {
+    static void *l[2]; NFN(WINAPI64 void *(*)(int, int, uint32_t, int, int), mk, "comctl32.dll", "ImageList_Create");
+    int s = small ? 16 : 32; if (!l[!!small] && mk) l[!!small] = mk(s, s, 0x21, 4, 4);   /* ILC_COLOR32 | ILC_MASK */
+    return (uint32_t)(uintptr_t)l[!!small];
+}

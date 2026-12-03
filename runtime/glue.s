@@ -81,7 +81,21 @@ _pe2_call_game:
 # Preserves the game's ebx/esi/edi/ebp (SysV preserves rbx/rbp; rsi/rdi are saved here). Pops 4 + argbytes.
 .globl _pe2_bridge
 _pe2_bridge:
-    push rsi
+    mov dword ptr [r15 + 0xffc], ecx      # TEB_ECX: thiscall natives read their object here
+    lea r11, [rip + _pe2_argbytes]        # bits 31/30: x87 arguments (st0, st1), bit 29: SSE arguments
+    mov r11d, dword ptr [r11 + r10*4]
+    test r11d, 0xe0000000
+    jz 3f
+    bt r11d, 29
+    jnc 2f
+    movsd qword ptr [r15 + 0xfe8], xmm0
+    movsd qword ptr [r15 + 0xfe0], xmm1
+    jmp 3f
+2:  fstp qword ptr [r15 + 0xfe8]
+    bt r11d, 30
+    jnc 3f
+    fstp qword ptr [r15 + 0xfe0]
+3:  push rsi
     push rdi
     mov rsi, rsp
     and rsp, -16
@@ -104,6 +118,10 @@ _pe2_bridge:
     fld qword ptr [r15 + 0xff0]
 1:  lea r11, [rip + _pe2_argbytes]
     mov r11d, dword ptr [r11 + r10*4]
+    bt r11d, 29
+    jnc 4f
+    movsd xmm0, qword ptr [r15 + 0xff0]
+4:  and r11d, 0x1fffffff
     mov r10d, dword ptr [esp]
     lea esp, [esp + r11d + 4]
     jmp r10
@@ -118,9 +136,13 @@ _pe2_bridge:
 .macro fixtarget name, reg, other
 .globl \name
 \name:
+    # an empty slot is all zero and would "match" address 0: a call through a null pointer takes the full lookup,
+    # which names the branch (upstream: WinMerge jumped to 0 with no word of why)
     pushfq
     push rax
     push \other
+    test \reg\()d, \reg\()d
+    jz 2f
     mov \other\()d, \reg\()d
     shr \other\()d, 4
     and \other\()d, 0xfff
@@ -221,11 +243,27 @@ _pe2_ftc:
 
 # Unresolved import: r10d = index into the missing-name table.
 .globl _pe2_missing
-_pe2_missing:
+_pe2_missing:                             # returns eax = result, high half = argument bytes to pop
+    push rsi
+    push rdi
+    mov rsi, rsp
     and rsp, -16
+    push r10
+    push rsi
     mov edi, r10d
     call _pe2_missing_c
-    ud2
+    pop rsi
+    pop r10
+    mov rsp, rsi
+    pop rdi
+    pop rsi
+    mov r11, rax
+    shr r11, 32
+    mov eax, eax
+    xor edx, edx
+    mov r10d, dword ptr [esp]
+    lea esp, [esp + r11d + 4]
+    jmp r10
 
 .macro stubs name, count, target
 .globl \name
@@ -242,3 +280,87 @@ _pe2_missing:
 .endm
 stubs _pe2_native_tab, 16384, _pe2_bridge
 stubs _pe2_missing_tab, 4096, _pe2_missing
+
+# Rewritten code calls this at a DWARF unwinder's entry (pe2mac/rewrite.py unw_hooks): every register and the flags
+# are kept, the guest stack starts above the return address this call pushed.
+.globl _pe2_guestify
+_pe2_guestify:
+    pushfq
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    lea rdi, [rsp + 96]
+    mov rbx, rsp
+    and rsp, -16
+    call _pe2_guestify_c
+    mov rsp, rbx
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    popfq
+    ret
+
+# msvcrt's _setjmp / _setjmp3 / longjmp for a 32-bit program. They cannot be natives: the bridge hides the program's
+# registers and return address, which are exactly what setjmp saves. The import table holds these addresses (above
+# 0xa0000000), so rewritten code calls them directly: esp is the program's stack, [esp] the 4-byte return address
+# (a rewritten-code address), ebx/esi/edi/ebp the program's own. The buffer is Microsoft's layout: ebp, ebx, edi,
+# esi, esp, return address, SEH registration, try level, 'VC20', unwind function.
+.globl _pe2_setjmp32
+_pe2_setjmp32:                            # int _setjmp(jmp_buf) / _setjmp3(jmp_buf, count, ...), cdecl
+    mov r11d, dword ptr [esp + 4]
+    mov dword ptr [r11d], ebp
+    mov dword ptr [r11d + 4], ebx
+    mov dword ptr [r11d + 8], edi
+    mov dword ptr [r11d + 12], esi
+    mov dword ptr [r11d + 16], esp
+    mov r10d, dword ptr [esp]
+    mov dword ptr [r11d + 20], r10d
+    mov r10d, dword ptr [r15]             # fs:[0], the SEH chain head
+    mov dword ptr [r11d + 24], r10d
+    mov dword ptr [r11d + 28], -1
+    mov dword ptr [r11d + 32], 0x30324356 # 'VC20'
+    mov dword ptr [r11d + 36], 0
+    xor eax, eax
+    mov r11d, dword ptr [esp]
+    lea esp, [esp + 4]
+    cmp r11d, 0xa0000000
+    jae 1f
+    call _pe2_fix_r11
+1:  jmp r11
+
+.globl _pe2_longjmp32
+_pe2_longjmp32:                           # void longjmp(jmp_buf, int value), cdecl: setjmp returns again
+    mov r11d, dword ptr [esp + 4]
+    mov eax, dword ptr [esp + 8]
+    test eax, eax
+    jnz 1f
+    mov eax, 1                            # longjmp(b, 0) makes setjmp return 1
+1:  # The SEH chain goes back to where it was at setjmp. Handlers registered since are dropped, not run: C code has
+    # none, and this pair serves msvcrt C programs (a program with Microsoft's C++ runtime gets that runtime's own).
+    mov r10d, dword ptr [r11d + 24]
+    mov dword ptr [r15], r10d
+    mov ebp, dword ptr [r11d]
+    mov ebx, dword ptr [r11d + 4]
+    mov edi, dword ptr [r11d + 8]
+    mov esi, dword ptr [r11d + 12]
+    mov r10d, dword ptr [r11d + 16]
+    mov r11d, dword ptr [r11d + 20]
+    lea esp, [r10d + 4]                   # the stack as the setjmp call left it after returning
+    cmp r11d, 0xa0000000
+    jae 2f
+    call _pe2_fix_r11
+2:  jmp r11

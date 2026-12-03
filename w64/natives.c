@@ -14,10 +14,21 @@ W64(KERNEL32, DeleteCriticalSection, void, cs64 *c) { if (c->m) { pthread_mutex_
 W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { for (int i = 0; i < 128; i++) { if (!pthread_mutex_trylock(c->m)) return; __builtin_ia32_pause(); } pthread_mutex_lock(c->m); }
 W64(KERNEL32, LeaveCriticalSection, void, cs64 *c) { pthread_mutex_unlock(c->m); }
 W64(KERNEL32, GetLastError, uint32_t, void) { return *(uint32_t *)(w64_teb() + 0x68); }
-W64(KERNEL32, Sleep, void, uint32_t ms) { usleep(ms * 1000); }
+/* 64-bit microseconds: ms * 1000 in 32 bits wrapped above 71 minutes, and INFINITE sleeps for good */
+void w64_sleep_ms(uint32_t ms) { if (ms == ~0u) for (;;) pause(); struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L}; while (nanosleep(&t, &t) && errno == EINTR) {} }
+W64(KERNEL32, Sleep, void, uint32_t ms) { w64_sleep_ms(ms); }
 /* old GNU programs fix their own imported addresses at start-up and ask for writable pages to do it */
 #include <sys/mman.h>
-W64(KERNEL32, VirtualProtect, int, void *p, uint64_t n, uint32_t prot, uint32_t *old) { uint64_t a = (uint64_t)p & ~4095ull, e = ((uint64_t)p + n + 4095) & ~4095ull; int pr = prot == 1 ? 0 : prot == 2 ? PROT_READ : prot == 4 || prot == 8 ? PROT_READ | PROT_WRITE : prot == 0x40 || prot == 0x80 ? PROT_READ | PROT_WRITE | PROT_EXEC : PROT_READ | PROT_EXEC; if (old) { const w64_mod *w64_mod_at(uint64_t); *old = w64_mod_at(a) && prot == 0x40 ? 0x20 : 4; } return !mprotect((void *)a, e - a, pr); }
+/* The host page is 16 KB on Apple silicon and Windows pages are 4 KB: a range on a 4 KB boundary is widened to whole host
+   pages, and a host page the range only partly covers keeps read and write (it holds other Windows pages: the C runtime
+   makes 0x100 bytes of its own data read-only at start-up, and a refusal here made it stop with fast fail 7). On arm64
+   the program's pages are never executable: its code runs as lifted blocks, and a jump into its pages must fault. */
+W64(KERNEL32, VirtualProtect, int, void *p, uint64_t n, uint32_t prot, uint32_t *old) { uint64_t ps = (uint64_t)getpagesize(), a = (uint64_t)p & ~(ps - 1), e = ((uint64_t)p + n + ps - 1) & ~(ps - 1); int pr = prot == 1 ? 0 : prot == 2 ? PROT_READ : prot == 4 || prot == 8 ? PROT_READ | PROT_WRITE : prot == 0x40 || prot == 0x80 ? PROT_READ | PROT_WRITE | PROT_EXEC : PROT_READ | PROT_EXEC;
+#if defined(__aarch64__)
+    pr &= ~PROT_EXEC; if (pr == 0 && prot != 1) pr = PROT_READ;
+#endif
+    if (((uint64_t)p & ~4095ull) != a || (((uint64_t)p + n + 4095) & ~4095ull) != e) pr |= PROT_READ | PROT_WRITE;   /* widened past the Windows pages */
+    if (old) { const w64_mod *w64_mod_at(uint64_t); *old = w64_mod_at(a) && prot == 0x40 ? 0x20 : 4; } return !mprotect((void *)a, e - a, pr); }
 static pthread_mutex_t g_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 W64(msvcrt, _lock, void, int n) { pthread_mutex_lock(&g_lock); }
 W64(msvcrt, _unlock, void, int n) { pthread_mutex_unlock(&g_lock); }

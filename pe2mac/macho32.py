@@ -230,8 +230,11 @@ class MachO:
         decoder reading one instruction asks for 16: slicing to the section's end copied megabytes per instruction."""
         for _, va, vs, rs, rp, ch in self.sections:
             if va <= rva < va + rs and ch:
+                # a view, not a copy, and at most n bytes: copying the rest of the section for every instruction made
+                # a 16 MB program take hours (quadratic)
+                if getattr(self, '_mv', None) is None: self._mv = memoryview(self.b)
                 a = rp + (rva - va)
-                return self.b[a:rp + rs if n is None else min(a + n, rp + rs)], va + rs
+                return self._mv[a:rp + rs if n is None else min(a + n, rp + rs)], va + rs
         return None, None
 
     def text_range(self):

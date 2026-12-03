@@ -3,6 +3,10 @@
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/mach_vm.h>
+#include <mach-o/dyld.h>
+#include <crt_externs.h>
+#include <mach-o/getsect.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -51,6 +55,11 @@ static resv *resv_find(uint32_t addr) {
 }
 NATIVE(kernel32, VirtualAlloc, 4) {
     if (a[1] == 0 || a[1] > 0x7fff0000u) { set_last_error(8); return 0; }
+    int pe2_has_luajit(void);
+    if ((a[2] & 0x100000) && pe2_has_luajit()) {
+        static int once; if (!once++) fprintf(stderr, "pe2: LuaJIT found: its compiler stays off and Lua runs in its interpreter\n");
+        set_last_error(8); return 0;
+    }
     uint32_t addr = a[0], size = (a[1] + 0xfff) & ~0xfffu;
     pthread_mutex_lock(&g_vl);
     resv *r = addr ? resv_find(addr) : 0;
@@ -81,16 +90,70 @@ NATIVE(kernel32, VirtualFree, 3) {
     pages_zero(s, n);
     return 1;
 }
-NATIVE(kernel32, VirtualProtect, 4) { if (a[3]) *(uint32_t *)P(a[3]) = 4; return 1; }
+/* A program that hooks another module patches its machine code: make 4 bytes writable, write a jump, restore the
+   protection. When the target is DAISY's rewritten code (a vtable entry leads there, so the program even parsed
+   x86-64 bytes as its own: Reactive Drop's client.dll redirecting a call inside engine.dll), the patch is
+   meaningless and the page is read-only. The page gets a private writable copy, the bytes are saved, and the
+   restoring call puts them back: the target runs unhooked instead of the program crashing. */
+static uintptr_t g_txt_lo, g_txt_hi;
+static struct { uint32_t addr, len; uint8_t *saved; } g_cp[16]; static pthread_mutex_t g_cpl = PTHREAD_MUTEX_INITIALIZER;
+static int in_own_code(uint32_t a, uint32_t n) {
+    if (!g_txt_hi) {
+        const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(0); unsigned long sz = 0;
+        uint8_t *t = getsegmentdata(h, "__TEXT", &sz); g_txt_lo = (uintptr_t)t; g_txt_hi = (uintptr_t)t + sz;
+    }
+    return a >= g_txt_lo && (uintptr_t)a + n <= g_txt_hi;
+}
+NATIVE(kernel32, VirtualProtect, 4) {
+    uint32_t addr = a[0], len = a[1], np = a[2];
+    if (len && len <= 0x10000 && in_own_code(addr, len)) {
+        uint32_t lo = addr & ~0xfffu, hi = (addr + len + 0xfff) & ~0xfffu;
+        int wr = (np & 0xcc) != 0;   /* PAGE_READWRITE, WRITECOPY, EXECUTE_READWRITE, EXECUTE_WRITECOPY */
+        pthread_mutex_lock(&g_cpl);
+        int i; for (i = 0; i < 16 && !(g_cp[i].saved && g_cp[i].addr == addr && g_cp[i].len == len); i++) ;
+        if (wr && i == 16) {
+            /* the patch was computed from rewritten bytes, so it and every address the program derived from them
+               are wrong: record the module, so its code pointers stay the program's own, and start again */
+            extern const char *pe2_code_module(uint64_t); extern int pe2_learn_code_read(const char *);
+            const char *mod = pe2_code_module(addr); const char *rs = getenv("PE2_CODE_READ_RESTARTS");
+            /* a program that walks one module's code walks others without patching them (Reactive Drop reads a console
+               command handler's bytes for a global's address), so the whole program keeps original code pointers */
+            if (mod && (!rs || atoi(rs) < 8) && pe2_learn_code_read("*")) {
+                char n[8]; snprintf(n, sizeof n, "%d", rs ? atoi(rs) + 1 : 1); setenv("PE2_CODE_READ_RESTARTS", n, 1);
+                char exe[4096]; uint32_t el = sizeof exe;
+                fprintf(stderr, "pe2: the program reads the machine code of %s; restarting with that module's code pointers left as the program's own\n", mod);
+                fflush(0);
+                if (!_NSGetExecutablePath(exe, &el)) execv(exe, *_NSGetArgv());
+            }
+            for (i = 0; i < 16 && g_cp[i].saved; i++) ;
+            if (i < 16 && (g_cp[i].saved = malloc(len))) {
+                memcpy(g_cp[i].saved, (void *)(uintptr_t)addr, len); g_cp[i].addr = addr; g_cp[i].len = len;
+                kern_return_t kr = mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+                static int once; if (!once++) fprintf(stderr, "pe2: the program patches code at %#x, which is DAISY's own; the patch is undone when it restores the protection (kr %d)\n", addr, kr);
+            }
+        } else if (!wr && i < 16) {
+            memcpy((void *)(uintptr_t)addr, g_cp[i].saved, len); free(g_cp[i].saved); g_cp[i].saved = 0;
+            mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+        }
+        pthread_mutex_unlock(&g_cpl);
+        if (a[3]) *(uint32_t *)P(a[3]) = wr ? 0x20 : 0x40;   /* old: EXECUTE_READ before, EXECUTE_READWRITE while patched */
+        return 1;
+    }
+    if (a[3]) *(uint32_t *)P(a[3]) = 4; return 1;
+}
 NATIVE(kernel32, VirtualQuery, 3) {
     uint32_t *m = P(a[1]); uint32_t page = a[0] & ~0xfffu;
     pthread_mutex_lock(&g_vl); resv *r = resv_find(a[0]); pthread_mutex_unlock(&g_vl);
     m[0] = page; m[1] = r ? r->base : page; m[2] = 4;
     m[3] = r ? r->base + r->size - page : 0x1000; m[4] = 0x1000; m[5] = 4; m[6] = 0x20000;
+    { int pe2_view_find(uint32_t addr, uint32_t *base, uint32_t *size); uint32_t vb, vs;
+      if (!r && pe2_view_find(a[0], &vb, &vs)) { m[1] = vb; m[3] = vb + vs - page; m[6] = 0x40000; } }   /* MEM_MAPPED */
     /* inside a module image: its allocation base is the module handle (Delphi finds a class's module this way) */
     extern const pe2_modreg pe2_modules[];
     for (const pe2_modreg *mr = pe2_modules; mr->name; mr++)
         if (a[0] - mr->desc->base < mr->size) { m[1] = mr->desc->base; m[2] = 0x80; m[3] = ((mr->desc->base + mr->size + 0xfff) & ~0xfffu) - page; m[5] = 0x80; m[6] = 0x1000000; break; }
+    { uint32_t hb = r ? 0 : pe2_module_of_host(a[0]);   /* rewritten code: reported as part of its module's image */
+      if (hb) { m[1] = hb; m[2] = 0x80; m[3] = 0x1000; m[5] = 0x20; m[6] = 0x1000000; } }
     return 28;
 }
 NATIVE(kernel32, VirtualLock, 2) { return 1; }
@@ -111,15 +174,39 @@ NATIVE(kernel32, GlobalMemoryStatus, 1) {
 }
 
 /* ---------------- TLS ---------------- */
-static uint64_t g_tlsmask; static pthread_mutex_t g_tl = PTHREAD_MUTEX_INITIALIZER;
-NATIVE(kernel32, TlsAlloc, 0) {
+/* Windows has 64 TLS slots in the TEB plus 1024 expansion slots, and a separate FLS table of 4080. FLS used to share
+   the 64: every DLL with its own C runtime takes an FLS slot, and Reactive Drop's ~60 Source DLLs ran out, so
+   missionchooser.dll's C runtime refused to start (FlsAlloc = -1, DllMain FALSE). Expansion and FLS values live in
+   per-thread arrays; slots below 64 stay in the TEB, where code may read them directly. */
+#define NTLS (64 + 1024)
+#define NFLS 4080
+static uint8_t g_tlsused[NTLS], g_flsused[NFLS]; static pthread_mutex_t g_tl = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local uint32_t *t_tlsx, *t_fls;
+static uint32_t slot_alloc(uint8_t *used, uint32_t n) {
     pthread_mutex_lock(&g_tl);
-    for (int i = 0; i < 64; i++) if (!(g_tlsmask >> i & 1)) { g_tlsmask |= 1ull << i; pthread_mutex_unlock(&g_tl); return i; }
-    pthread_mutex_unlock(&g_tl); return 0xffffffff;
+    for (uint32_t i = 0; i < n; i++) if (!used[i]) { used[i] = 1; pthread_mutex_unlock(&g_tl); return i; }
+    pthread_mutex_unlock(&g_tl); set_last_error(8); return 0xffffffff;   /* ERROR_NOT_ENOUGH_MEMORY */
 }
-NATIVE(kernel32, TlsFree, 1) { pthread_mutex_lock(&g_tl); g_tlsmask &= ~(1ull << (a[0] & 63)); pthread_mutex_unlock(&g_tl); return 1; }
-NATIVE(kernel32, TlsGetValue, 1) { set_last_error(0); return a[0] < 64 ? *teb32(TEB_TLSSLOTS + 4 * a[0]) : 0; }
-NATIVE(kernel32, TlsSetValue, 2) { if (a[0] >= 64) return 0; *teb32(TEB_TLSSLOTS + 4 * a[0]) = a[1]; return 1; }
+static uint32_t *slot_ref(uint32_t **arr, uint32_t n, uint32_t i, int make) {
+    if (!*arr) { if (!make) return 0; *arr = calloc(n, 4); if (!*arr) return 0; }
+    return *arr + i;
+}
+NATIVE(kernel32, TlsAlloc, 0) { return slot_alloc(g_tlsused, NTLS); }
+NATIVE(kernel32, TlsFree, 1) { if (a[0] >= NTLS) return 0; pthread_mutex_lock(&g_tl); g_tlsused[a[0]] = 0; pthread_mutex_unlock(&g_tl); return 1; }
+NATIVE(kernel32, TlsGetValue, 1) {
+    set_last_error(0);
+    if (a[0] < 64) return *teb32(TEB_TLSSLOTS + 4 * a[0]);
+    uint32_t *v = a[0] < NTLS ? slot_ref(&t_tlsx, NTLS - 64, a[0] - 64, 0) : 0; return v ? *v : 0;
+}
+NATIVE(kernel32, TlsSetValue, 2) {
+    if (a[0] < 64) { *teb32(TEB_TLSSLOTS + 4 * a[0]) = a[1]; return 1; }
+    uint32_t *v = a[0] < NTLS ? slot_ref(&t_tlsx, NTLS - 64, a[0] - 64, 1) : 0; if (!v) return 0; *v = a[1]; return 1;
+}
+/* FLS callbacks (run at thread exit) are not called, as before */
+NATIVE(kernel32, FlsAlloc, 1) { return slot_alloc(g_flsused, NFLS); }
+NATIVE(kernel32, FlsFree, 1) { if (a[0] >= NFLS) return 0; pthread_mutex_lock(&g_tl); g_flsused[a[0]] = 0; pthread_mutex_unlock(&g_tl); return 1; }
+NATIVE(kernel32, FlsGetValue, 1) { set_last_error(0); uint32_t *v = a[0] < NFLS ? slot_ref(&t_fls, NFLS, a[0], 0) : 0; return v ? *v : 0; }
+NATIVE(kernel32, FlsSetValue, 2) { uint32_t *v = a[0] < NFLS ? slot_ref(&t_fls, NFLS, a[0], 1) : 0; if (!v) return 0; *v = a[1]; return 1; }
 
 /* ---------------- interlocked ---------------- */
 NATIVE(kernel32, InterlockedIncrement, 1) { return (uint32_t)atomic_fetch_add((_Atomic int32_t *)P(a[0]), 1) + 1; }
@@ -157,6 +244,7 @@ static pthread_mutex_t *cs_mutex(uint32_t *cs) {
     return g_cs[cs[4] & 0x7fffffff];
 }
 NATIVE(kernel32, InitializeCriticalSection, 1) { uint32_t *cs = P(a[0]); memset(cs, 0, 24); cs[1] = 0xffffffff; cs_mutex(cs); return 0; }
+void pe2_cs_init(uint32_t *cs) { memset(cs, 0, 24); cs[1] = 0xffffffff; cs_mutex(cs); }   /* for the C runtime's own wrapper (crt32.c) */
 NATIVE(kernel32, InitializeCriticalSectionAndSpinCount, 2) { uint32_t *cs = P(a[0]); memset(cs, 0, 24); cs[1] = 0xffffffff; cs_mutex(cs); return 1; }
 NATIVE(kernel32, DeleteCriticalSection, 1) {
     uint32_t *cs = P(a[0]);
@@ -307,12 +395,26 @@ NATIVE(kernel32, CreateThread, 6) {
     if (trace()) fprintf(stderr, "pe2: CreateThread start=%#x tid=%u\n", a[2], tid);
     return h;
 }
+/* Suspend counts as Windows keeps them: both calls return the previous count. A thread that suspends itself waits
+   here until another resumes it; another thread is only counted (it cannot be stopped mid-instruction), which is
+   what pool code relies on: a worker parks itself, then the main thread loops on SuspendThread until it reports the
+   worker already suspended (Source's thread pool spun forever when this always returned 0). */
+static wobj *thread_obj(uint32_t h) {
+    if (h == 0xfffffffe) { for (uint32_t i = 0x1000; i < 0x1000 + 4 * 65536; i += 4) { wobj *o = h_get(i, H_THREAD); if (o && o->teb == pe2_teb) return o; } return 0; }
+    return h_get(h, H_THREAD);
+}
 NATIVE(kernel32, ResumeThread, 1) {
-    wobj *o = h_get(a[0], H_THREAD); if (!o) return 0xffffffff;
-    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended; o->suspended = 0; wake(); pthread_mutex_unlock(&g_wl);
+    wobj *o = thread_obj(a[0]); if (!o) return 0xffffffff;
+    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended; if (prev) o->suspended--; if (!o->suspended) wake(); pthread_mutex_unlock(&g_wl);
     return prev;
 }
-NATIVE(kernel32, SuspendThread, 1) { return 0; }
+NATIVE(kernel32, SuspendThread, 1) {
+    wobj *o = thread_obj(a[0]); if (!o) return 0xffffffff;
+    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended++;
+    if (o->teb == pe2_teb) while (o->suspended) pthread_cond_wait(&g_wc, &g_wl);
+    pthread_mutex_unlock(&g_wl);
+    return prev;
+}
 NATIVE(kernel32, ExitThread, 1) {
     (void)t_self; pe2_thread_attach(0);
     /* the thread object is found through the TEB: mark every thread handle whose TEB is ours */
@@ -330,6 +432,7 @@ NATIVE(kernel32, SetThreadPriority, 2) { return 1; }
 NATIVE(kernel32, GetThreadPriority, 1) { return 0; }
 NATIVE(kernel32, GetCurrentThread, 0) { return 0xfffffffe; }
 NATIVE(kernel32, GetCurrentThreadId, 0) { return *teb32(TEB_TID); }
+NATIVE(kernel32, GetThreadId, 1) { if (a[0] == 0xfffffffeu) return *teb32(TEB_TID); wobj *o = h_get(a[0], H_THREAD); return o && o->teb ? ((uint32_t *)o->teb)[TEB_TID / 4] : 0; }
 NATIVE(kernel32, GetCurrentProcess, 0) { return 0xffffffff; }
 NATIVE(kernel32, GetCurrentProcessId, 0) { return (uint32_t)getpid(); }
 extern int pe2_prof_on; void pe2_prof_spin(uint32_t ret);   /* prof.c: who yields (a[-1] is the caller's return address) */
@@ -350,8 +453,35 @@ static void yield_now(void) {
     if (pe2_prof_on) { extern _Atomic uint64_t pe2_yield_ns; pe2_yield_ns += (uint64_t)((last - now) * tick); }   /* prof.c: time spent yielding */
 }
 NATIVE(kernel32, Sleep, 1) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); } else usleep(a[0] * 1000); return 0; }
-NATIVE(kernel32, SleepEx, 2) { if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); } else usleep(a[0] * 1000); return 0; }
 NATIVE(kernel32, SwitchToThread, 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); return 1; }
+/* APCs: a routine queued for this thread (ReadFileEx/WriteFileEx completions, QueueUserAPC on itself) runs when the
+   thread next waits alertably, as on Windows. TrackMania Nations Forever reads its packs with ReadFileEx and waits in
+   SleepEx; without these its completion never came and it logged "ReadAll failed" forever. */
+static __thread struct { uint32_t fn, arg[3], n; } t_apc[256]; static __thread uint32_t t_napc;
+int pe2_apc_queue(uint32_t fn, const uint32_t *arg, uint32_t n) {
+    if (t_napc >= 256) return 0;
+    t_apc[t_napc].fn = fn; t_apc[t_napc].n = n; for (uint32_t i = 0; i < n && i < 3; i++) t_apc[t_napc].arg[i] = arg[i];
+    t_napc++; return 1;
+}
+int pe2_apc_run(void) {          /* runs every queued routine; 1 when any ran (the wait then returns WAIT_IO_COMPLETION) */
+    if (!t_napc) return 0;
+    while (t_napc) {
+        uint32_t fn = t_apc[0].fn, n = t_apc[0].n, arg[3]; memcpy(arg, t_apc[0].arg, sizeof arg);
+        memmove(&t_apc[0], &t_apc[1], (t_napc - 1) * sizeof t_apc[0]); t_napc--;
+        pe2_callback(fn, arg, n);   /* a routine may queue more: the loop runs those too */
+    }
+    return 1;
+}
+NATIVE(kernel32, SleepEx, 2) {
+    if (a[1] && pe2_apc_run()) return 0xc0;
+    if (a[0] == 0) { if (pe2_prof_on) pe2_prof_spin(a[-1]); yield_now(); } else if (a[0] != 0xffffffffu || !a[1]) usleep(a[0] == 0xffffffffu ? 1000000 : a[0] * 1000);
+    else while (!pe2_apc_run()) usleep(1000);   /* INFINITE and alertable: until a routine runs */
+    return a[1] && pe2_apc_run() ? 0xc0 : 0;
+}
+NATIVE(kernel32, QueueUserAPC, 3) {   /* (fn, thread, data): this thread only; another thread's queue is not reachable here */
+    if (a[1] != 0xfffffffeu && n_kernel32_GetThreadId((uint32_t[]){a[1]}) != *teb32(TEB_TID)) { set_last_error(50); return 0; }
+    return pe2_apc_queue(a[0], &a[2], 1);
+}
 NATIVE(kernel32, DuplicateHandle, 7) {
     uint32_t src = a[1];
     if (src == 0xfffffffe) { wobj *o = calloc(1, sizeof *o); o->teb = pe2_teb; o->exitcode = 259; src = h_new(H_THREAD, o); }
@@ -366,11 +496,20 @@ NATIVE(kernel32, CloseHandle, 1) {
 }
 
 /* ---------------- process ---------------- */
-NATIVE(kernel32, ExitProcess, 1) { fflush(0); if (trace()) fprintf(stderr, "pe2: ExitProcess(%u)\n", a[0]); _exit(a[0]); }
-NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) _exit(a[1]); return 0; }
+/* A program that quits on its own says nothing; with PE2_TRACE each way out names the code that took it (a[-1] is
+   the caller's return address). The C library's exit() names its own caller and sets this first. */
+__thread int pe2_exit_named;
+static void exit_said(const char *how, uint32_t code, uint32_t ret) {
+    if (!trace()) return;
+    if (pe2_exit_named) { fprintf(stderr, "pe2: %s(%u)\n", how, code); return; }
+    char where[160]; pe2_describe_code(ret, where, sizeof where);
+    fprintf(stderr, "pe2: %s(%u) called from %s\n", how, code, where);
+}
+NATIVE(kernel32, ExitProcess, 1) { fflush(0); exit_said("ExitProcess", a[0], a[-1]); fflush(0); _exit(a[0]); }
+NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) { exit_said("TerminateProcess", a[1], a[-1]); fflush(0); _exit(a[1]); } return 0; }
 NATIVE(kernel32, CreateProcessA, 10) { set_last_error(2); return 0; }
 NATIVE(kernel32, CreateProcessW, 10) { set_last_error(2); return 0; }
-NATIVE(kernel32, OpenProcess, 3) { set_last_error(5); return 0; }
+NATIVE(kernel32, OpenProcess, 3) { if (a[2] == (uint32_t)getpid()) return 0xffffffffu; set_last_error(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */
 NATIVE(kernel32, GetExitCodeProcess, 2) { *(uint32_t *)P(a[1]) = 259; return 1; }
 NATIVE(kernel32, SetPriorityClass, 2) { return 1; }
 NATIVE(kernel32, GetPriorityClass, 1) { return 0x20; }
@@ -381,7 +520,18 @@ NATIVE(kernel32, GetProcessTimes, 5) { for (int i = 1; i < 5; i++) memset(P(a[i]
 NATIVE(kernel32, GetThreadTimes, 5) { for (int i = 1; i < 5; i++) memset(P(a[i]), 0, 8); return 1; }
 NATIVE(kernel32, CreatePipe, 4) { set_last_error(120); return 0; }
 NATIVE(kernel32, PeekNamedPipe, 6) { set_last_error(120); return 0; }
-NATIVE(kernel32, GetOverlappedResult, 4) { set_last_error(120); return 0; }
+/* the I/O already finished when it was asked for (k32_files.c), so the result is in the OVERLAPPED */
+static uint64_t ov_result(uint32_t pov, uint32_t pn) {
+    uint32_t *ov = pov ? P(pov) : 0; if (!ov) { set_last_error(87); return 0; }
+    if (pn) *(uint32_t *)P(pn) = ov[1];
+    if (ov[0] == 0xc0000011) { set_last_error(38); return 0; }
+    if (ov[0]) { set_last_error(ov[0] == 0x103 ? 996 : 31); return 0; }
+    return 1;
+}
+NATIVE(kernel32, GetOverlappedResult, 4) { return ov_result(a[1], a[2]); }
+NATIVE(kernel32, GetOverlappedResultEx, 5) { return ov_result(a[1], a[2]); }
+NATIVE(kernel32, CancelIo, 1) { return 1; }
+NATIVE(kernel32, CancelIoEx, 2) { set_last_error(1168); return 0; }   /* ERROR_NOT_FOUND: nothing is pending */
 NATIVE(kernel32, GetLastError, 0) { return *teb32(TEB_LASTERR); }
 NATIVE(kernel32, SetLastError, 1) { set_last_error(a[0]); return 0; }
 NATIVE(kernel32, SetErrorMode, 1) { return 0; }
@@ -407,7 +557,15 @@ NATIVE(kernel32, GetComputerNameA, 2) {   /* this Mac's own anonymous name (mach
 static const char *g_env[64] = {"ALLUSERSPROFILE=C:\\Documents and Settings\\All Users", "COMPUTERNAME=MAC",
     "NUMBER_OF_PROCESSORS=4", "OS=Windows_NT", "PATH=C:\\WINDOWS\\system32;C:\\WINDOWS", "PROCESSOR_ARCHITECTURE=x86",
     "SystemDrive=C:", "SystemRoot=C:\\WINDOWS", "TEMP=C:\\TEMP", "TMP=C:\\TEMP", "USERNAME=Player",
-    "USERPROFILE=C:\\Documents and Settings\\Player", "windir=C:\\WINDOWS", 0};
+    "USERPROFILE=C:\\Documents and Settings\\Player", "windir=C:\\WINDOWS",
+    /* every Windows session has these, and programs use them without checking: LOVE turns getenv("APPDATA") straight
+       into a string and read a null pointer. Same folders SHGetFolderPath gives (runtime/win_misc.c). */
+    "APPDATA=C:\\Documents and Settings\\Player\\Application Data",
+    "LOCALAPPDATA=C:\\Documents and Settings\\Player\\Local Settings\\Application Data",
+    "HOMEDRIVE=C:", "HOMEPATH=\\Documents and Settings\\Player", "ProgramFiles=C:\\Program Files",
+    "CommonProgramFiles=C:\\Program Files\\Common Files", "PUBLIC=C:\\Documents and Settings\\All Users",
+    "ProgramData=C:\\Documents and Settings\\All Users\\Application Data", "ComSpec=C:\\WINDOWS\\system32\\cmd.exe",
+    "PATHEXT=.COM;.EXE;.BAT;.CMD", 0};
 static int env_find(const char *k) {
     size_t n = strlen(k);
     for (int i = 0; g_env[i]; i++) if (!strncasecmp(g_env[i], k, n) && g_env[i][n] == '=') return i;
@@ -467,7 +625,7 @@ NATIVE(kernel32, GetModuleHandleW, 1) {
 static uint32_t modfilename(uint32_t h, char *out, uint32_t cap) {
     const char *n = pe2_module_name(h ? h : pe2_exe_base);
     if (!n) { set_last_error(126); return 0; }
-    char tmp[300]; int k = snprintf(tmp, sizeof tmp, "%s\\%s", pe2_gamedir_win, n);
+    char tmp[300]; int k = snprintf(tmp, sizeof tmp, "%s\\%s", pe2_gamedir_win, pe2_module_rel(n));
     if ((h ? h : pe2_exe_base) == pe2_exe_base) k = snprintf(tmp, sizeof tmp, "%s", pe2_program_path_win());   /* any extension (cnc3game.dat) */
     else if (strcasecmp(n + strlen(n) - 4, ".exe") && strcasecmp(n + strlen(n) - 4, ".dll")) k = snprintf(tmp, sizeof tmp, "C:\\WINDOWS\\system32\\%s", n);
     if (!cap) return 0;
@@ -520,12 +678,33 @@ NATIVE(kernel32, FormatMessageA, 7) {
 }
 
 /* ---------------- structured exceptions (x86 SEH chain at fs:[0]) ---------------- */
+/* vectored handlers see an exception before the frame chain (CrashRpt, which MPC-HC starts with, refused to start
+   when it could not add one) */
+static uint32_t g_veh32[16]; static int g_nveh32; static pthread_mutex_t g_veh32_m = PTHREAD_MUTEX_INITIALIZER;
+NATIVE(kernel32, AddVectoredExceptionHandler, 2) {
+    pthread_mutex_lock(&g_veh32_m); uint32_t r = 0;
+    if (g_nveh32 < 16 && a[1]) { if (a[0]) { memmove(g_veh32 + 1, g_veh32, 4 * g_nveh32); g_veh32[0] = a[1]; } else g_veh32[g_nveh32] = a[1]; g_nveh32++; r = a[1]; }
+    pthread_mutex_unlock(&g_veh32_m); return r;
+}
+NATIVE(kernel32, RemoveVectoredExceptionHandler, 1) {
+    pthread_mutex_lock(&g_veh32_m); uint32_t r = 0;
+    for (int i = 0; i < g_nveh32; i++) if (g_veh32[i] == a[0]) { memmove(g_veh32 + i, g_veh32 + i + 1, 4 * (g_nveh32 - i - 1)); g_nveh32--; r = 1; break; }
+    pthread_mutex_unlock(&g_veh32_m); return r;
+}
+NATIVE(kernel32, AddVectoredContinueHandler, 2) { return a[1]; }
+NATIVE(kernel32, RemoveVectoredContinueHandler, 1) { return 1; }
+NATIVE(user32, DisableProcessWindowsGhosting, 0) { return 0; }
 NATIVE(kernel32, RaiseException, 4) {
     uint32_t rec[20] = {0}, ctx[180] = {0}, disp = 0;
     rec[0] = a[0]; rec[1] = a[1] & 1; rec[4] = a[2] > 15 ? 15 : a[2];
     for (uint32_t i = 0; i < rec[4]; i++) rec[5 + i] = ((uint32_t *)P(a[3]))[i];
     ctx[0] = 0x10007;
     if (trace()) fprintf(stderr, "pe2: RaiseException %#x\n", a[0]);
+    uint32_t veh[16]; pthread_mutex_lock(&g_veh32_m); int nv = g_nveh32; memcpy(veh, g_veh32, sizeof veh); pthread_mutex_unlock(&g_veh32_m);
+    for (int i = 0; i < nv; i++) {   /* EXCEPTION_POINTERS; -1 = EXCEPTION_CONTINUE_EXECUTION */
+        uint32_t ptrs[2] = {A32(rec), A32(ctx)}, arg = A32(ptrs);
+        if ((int32_t)(uint32_t)pe2_callback(veh[i], &arg, 1) == -1) return 0;
+    }
     for (uint32_t f = *teb32(TEB_SEH); f != 0xffffffff && f; f = ((uint32_t *)P(f))[0]) {
         uint32_t args[4] = {A32(rec), f, A32(ctx), A32(&disp)};
         uint32_t r = (uint32_t)pe2_callback(((uint32_t *)P(f))[1], args, 4);
@@ -547,7 +726,7 @@ NATIVE(kernel32, RtlUnwind, 4) {
         f = ((uint32_t *)P(f))[0];
         *teb32(TEB_SEH) = f;
     }
-    return 0;
+    return a[3];                        /* as on Windows: eax = ReturnValue when RtlUnwind comes back */
 }
 NATIVE(kernel32, SetUnhandledExceptionFilter, 1) { return 0; }
 NATIVE(kernel32, UnhandledExceptionFilter, 1) { return 1; }
@@ -730,6 +909,91 @@ NATIVE(kernel32, lstrcpynA, 3) { if (a[2]) { strncpy(P(a[0]), P(a[1]), a[2] - 1)
 NATIVE(kernel32, lstrcatA, 2) { strcat(P(a[0]), P(a[1])); return a[0]; }
 NATIVE(kernel32, lstrcmpA, 2) { int r = strcmp(P(a[0]), P(a[1])); return r < 0 ? 0xffffffff : r > 0; }
 NATIVE(kernel32, lstrcmpiA, 2) { int r = strcasecmp(P(a[0]), P(a[1])); return r < 0 ? 0xffffffff : r > 0; }
-NATIVE(kernel32, OutputDebugStringW, 1) { return 0; }
+/* Qt sends its fatal messages here when the program has no console: without them an abort() says nothing */
+NATIVE(kernel32, OutputDebugStringW, 1) {
+    if (!a[0] || !trace()) return 0;
+    char *u = w2u(P(a[0])); if (u) { fprintf(stderr, "dbg: %s%s", u, *u && u[strlen(u) - 1] == '\n' ? "" : "\n"); free(u); }
+    return 0;
+}
 NATIVE(kernel32, GetTickCount64, 0) { return mono_ns() / 1000000; }
 NATIVE(kernel32, QueryDepthSList, 1) { return 0; }
+
+/* ---------------- multimedia timers (winmm): one thread per timer calls the program's procedure
+   (id, 0, dwUser, 0, 0), every `delay` ms when periodic, or sets/pulses an event (TIME_CALLBACK_EVENT_SET/PULSE).
+   Cave Story drives its frame clock with timeSetEvent. */
+typedef struct mmt { uint32_t id, delay, fn, user, flags; volatile int stop; uint8_t *teb; struct mmt *next; } mmt;
+static pthread_mutex_t g_mmt_l = PTHREAD_MUTEX_INITIALIZER; static mmt *g_mmt; static uint32_t g_mmt_id;
+static void *mmt_main(void *x) {
+    mmt *t = x; pe2_teb = t->teb; *teb32(TEB_TID) = (uint32_t)pthread_mach_thread_np(pthread_self()); pe2_thread_attach(1);
+    uint64_t next = mono_ns();
+    do {
+        next += (uint64_t)(t->delay ? t->delay : 1) * 1000000ull;
+        for (uint64_t now; !t->stop && (now = mono_ns()) < next; ) { struct timespec d = {0, (long)(next - now)}; if (d.tv_nsec > 999999999) { d.tv_sec = d.tv_nsec / 1000000000; d.tv_nsec %= 1000000000; } nanosleep(&d, 0); }
+        if (t->stop) break;
+        if (t->flags & 0x30) { wobj *o = h_get(t->fn, H_EVENT); if (o) { pthread_mutex_lock(&g_wl); o->signaled = 1; wake(); pthread_mutex_unlock(&g_wl); } }
+        else { uint32_t ar[5] = {t->id, 0, t->user, 0, 0}; pe2_callback(t->fn, ar, 5); }
+    } while ((t->flags & 1) && !t->stop);
+    return 0;   /* the record stays on the list: timeKillEvent may still name it */
+}
+NATIVE(winmm, timeSetEvent, 5) {
+    mmt *t = calloc(1, sizeof *t); if (!t) return 0;
+    t->delay = a[0]; t->fn = a[2]; t->user = a[3]; t->flags = a[4]; t->teb = pe2_new_teb(64 << 10);
+    pthread_mutex_lock(&g_mmt_l); t->id = ++g_mmt_id; t->next = g_mmt; g_mmt = t; pthread_mutex_unlock(&g_mmt_l);
+    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1 << 20); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &at, mmt_main, t)) { t->stop = 1; return 0; }
+    return t->id;
+}
+NATIVE(winmm, timeKillEvent, 1) {
+    pthread_mutex_lock(&g_mmt_l); mmt *t = g_mmt; while (t && t->id != a[0]) t = t->next; if (t) t->stop = 1; pthread_mutex_unlock(&g_mmt_l);
+    return t ? 0 : 97;   /* TIMERR_NOERROR / MMSYSERR_INVALPARAM; the thread ends at its next wake (never joined: the call can come from the timer's own procedure) */
+}
+NATIVE(winmm, timeGetDevCaps, 2) { if (a[1] < 8) return 97; uint32_t *c = P(a[0]); c[0] = 1; c[1] = 1000000; return 0; }
+
+/* no other copy of the program is running: a named mutex it opens does not exist */
+NATIVE(kernel32, OpenMutexA, 3) { set_last_error(2); return 0; }
+NATIVE(kernel32, OpenMutexW, 3) { set_last_error(2); return 0; }
+/* nothing is ever dropped on a window (the W forms are in the window layer, w32glue.m) */
+NATIVE(shell32, DragQueryFileA, 4) { return 0; }
+NATIVE(shlwapi, PathRemoveFileSpecA, 1) {
+    char *s = P(a[0]), *e = strrchr(s, '\\'), *f = strrchr(s, '/'); if (f > e) e = f;
+    if (!e) { int ch = *s != 0; *s = 0; return ch; }
+    if (e == s || (e == s + 2 && s[1] == ':')) { if (e[1]) { e[1] = 0; return 1; } return 0; }   /* keep the root's separator */
+    *e = 0; return 1;
+}
+
+/* ---- the Ex waits (alertable: queued APCs run first and the wait returns WAIT_IO_COMPLETION) and timer queues ---- */
+NATIVE(kernel32, WaitForSingleObjectEx, 3) { if (a[2] && pe2_apc_run()) return 0xc0; return n_kernel32_WaitForSingleObject(a); }
+NATIVE(kernel32, WaitForMultipleObjectsEx, 5) { if (a[4] && pe2_apc_run()) return 0xc0; return wait_many(a[0], P(a[1]), a[2], a[3]); }
+/* CreateTimerQueueTimer: a thread per timer, as timeSetEvent does: due time, then the period (0 = once). The callback is
+   WAITORTIMERCALLBACK(param, TRUE). */
+static void *tq_main(void *x) {
+    mmt *t = x; pe2_teb = t->teb; *teb32(TEB_TID) = (uint32_t)pthread_mach_thread_np(pthread_self()); pe2_thread_attach(1);
+    uint64_t next = mono_ns() + (uint64_t)t->flags * 1000000ull;   /* flags holds the due time here */
+    for (;;) {
+        for (uint64_t now; !t->stop && (now = mono_ns()) < next; ) { uint64_t w = next - now; struct timespec d = {(time_t)(w / 1000000000), (long)(w % 1000000000)}; nanosleep(&d, 0); }
+        if (t->stop) break;
+        uint32_t ar[2] = {t->user, 1}; pe2_callback(t->fn, ar, 2);
+        if (!t->delay) break;
+        next += (uint64_t)t->delay * 1000000ull;
+    }
+    return 0;
+}
+NATIVE(kernel32, CreateTimerQueue, 0) { return 0x7e570001; }
+NATIVE(kernel32, DeleteTimerQueue, 1) { return 1; }
+NATIVE(kernel32, DeleteTimerQueueEx, 2) { return 1; }
+NATIVE(kernel32, CreateTimerQueueTimer, 7) {
+    mmt *t = calloc(1, sizeof *t); if (!t) { set_last_error(8); return 0; }
+    t->fn = a[2]; t->user = a[3]; t->flags = a[4]; t->delay = a[5]; t->teb = pe2_new_teb(64 << 10);
+    pthread_mutex_lock(&g_mmt_l); t->id = ++g_mmt_id | 0x7e000000u; t->next = g_mmt; g_mmt = t; pthread_mutex_unlock(&g_mmt_l);
+    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1 << 20); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &at, tq_main, t)) { t->stop = 1; set_last_error(8); return 0; }
+    *(uint32_t *)P(a[0]) = t->id; return 1;
+}
+NATIVE(kernel32, ChangeTimerQueueTimer, 4) {
+    pthread_mutex_lock(&g_mmt_l); mmt *t = g_mmt; while (t && t->id != a[1]) t = t->next; if (t) t->delay = a[3]; pthread_mutex_unlock(&g_mmt_l);
+    return t != 0;
+}
+NATIVE(kernel32, DeleteTimerQueueTimer, 3) {
+    pthread_mutex_lock(&g_mmt_l); mmt *t = g_mmt; while (t && t->id != a[1]) t = t->next; if (t) t->stop = 1; pthread_mutex_unlock(&g_mmt_l);
+    return t != 0;
+}

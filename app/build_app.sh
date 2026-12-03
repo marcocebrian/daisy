@@ -7,7 +7,7 @@ cp "$H/app/convert.sh" "$H/app/ui.html" "$H/assets/daisy.icns" "$C/Resources/"
 rsync -aL --exclude __pycache__ --exclude '*.pyc' --exclude '.DS_Store' --exclude .build --exclude 'sage_fps/tests' "$H/pe2mac" "$H/runtime" "$H/w64" "$H/m32" "$H/games" "$C/Resources/kit/"
 # only the tools a conversion uses (convert.sh and what they import); the developer's scripts stay in the repository
 mkdir -p "$C/Resources/kit/tools"
-for t in anticheat.py build.py build_dx11lib.py build_m32.py build_shaderlib.py daisy64.py dxone.py exeicon.py gsmerge.py inno.py intake.py known.json sendlogs.py shtool.c stagemerge.py winplug.py; do
+for t in a64thunks.py apiargs.json.gz anticheat.py build.py build_dx11lib.py build_m32.py build_shaderlib.py clickteam.py steam_appid.py steam_sdk.py gen_steam.py daisy64.py dxone.py exeicon.py gsmerge.py inno.py intake.py known.json sendlogs.py shtool.c stagemerge.py winplug.py; do
     cp "$H/tools/$t" "$C/Resources/kit/tools/" || { echo "missing tools/$t" >&2; exit 1; }
 done
 mkdir -p "$C/Resources/kit/tests/w64"; cp "$H/tests/d3d11/post.m" "$C/Resources/kit/tests/d3d11/"; cp "$H/tests/w64/exe_main.c" "$H/tests/w64/plug_main.c" "$C/Resources/kit/tests/w64/"   # a program's entry, a 64-bit plug-in's entry
@@ -16,6 +16,7 @@ mkdir -p "$C/Resources/kit/tests/w64"; cp "$H/tests/d3d11/post.m" "$C/Resources/
 F="${DAISY_FROM:-}"; [ -z "$F" ] || [ -d "$F/Contents/Resources/py" ] || { echo "DAISY_FROM is not a DAISY.app: $F" >&2; exit 1; }
 if [ -n "$F" ]; then : "${DAISY_SYS:=$F/Contents/Resources/kit/sys}"; : "${DAISY_SC:=$F/Contents/Resources/kit/sc}"; fi
 rsync -a "${DAISY_SYS:-$HOME/Work/pe2mac-data/z64/sys}/" "$C/Resources/kit/sys/"
+rsync -a "${DAISY_SYS32:-$HOME/Work/pe2mac-data/z32/sys}/" "$C/Resources/kit/sys32/"   # the same runtime DLLs, x86
 # shader tools for Direct3D 12 and for Direct3D 11 tessellation/geometry stages: the DirectX shader compiler (LLVM licence),
 # our DXIL assembler, bytecode converter and Metal converter front end, Apple's Metal shader converter library
 # (its licence allows distributing the dylib for shader conversion); built for macOS 13 and later
@@ -30,7 +31,7 @@ T=$(mktemp -d /tmp/daisy-py.XXXXXX); printf 'import capstone, json, lzma, bz2, z
 for a in x86_64:x86_64 arm64:aarch64; do   # only what the tools import (pyslim.py), so none of Python's own extras ship
     p="$X/inst/cpython-3.12.14-macos-${a#*:}-none"; d="$C/Resources/py/${a%%:*}"; w=$(ls "$X/wheels/capstone-"*"${a%%:*}.whl")
     unzip -qo "$w" -d "$T/cs-${a%%:*}"
-    PYTHONPATH="$T/cs-${a%%:*}" arch -${a%%:*} "$p/bin/python3" -B "$H/app/pyslim.py" "$p" "$d" "$T/stub.py" "$H/tools/intake.py" "$H/tools/gsmerge.py" "$H/pe2mac/dxbc.py" "$H/tools/build_m32.py" "$H/pe2mac/macho32.py" "$H/tools/dxone.py" "$H/tools/inno.py" "$H/tools/build.py" "$H/pe2mac/rewrite.py" "$H/tools/daisy64.py" "$H/tools/build_dx11lib.py" "$H/tools/build_shaderlib.py" "$H/tools/anticheat.py" "$H/tools/sendlogs.py" >/dev/null
+    PYTHONPATH="$T/cs-${a%%:*}" arch -${a%%:*} "$p/bin/python3" -B "$H/app/pyslim.py" "$p" "$d" "$T/stub.py" "$H/tools/intake.py" "$H/tools/gsmerge.py" "$H/pe2mac/dxbc.py" "$H/tools/build_m32.py" "$H/pe2mac/macho32.py" "$H/tools/dxone.py" "$H/tools/inno.py" "$H/tools/build.py" "$H/pe2mac/rewrite.py" "$H/tools/daisy64.py" "$H/tools/build_dx11lib.py" "$H/tools/build_shaderlib.py" "$H/tools/anticheat.py" "$H/tools/sendlogs.py" "$H/tools/clickteam.py" >/dev/null
     rm -rf "$d/lib/python3.12/site-packages"; mkdir -p "$d/lib/python3.12/site-packages"; cp -R "$T/cs-${a%%:*}/capstone" "$d/lib/python3.12/site-packages/"
 done
 rm -rf "$T"
@@ -43,6 +44,10 @@ fi
 # 32-bit system libraries older games use without shipping them (msvcr80/90, d3dx9_NN), from Microsoft's redistributables
 # (tools/fetch_sys32.sh); a DAISY_SYS that already holds x86/ keeps its own
 [ -f "$C/Resources/kit/sys/x86/msvcr80.dll" ] || DAISY_7ZZ="$C/Resources/bin/7zz" "$H/tools/fetch_sys32.sh" "$C/Resources/kit/sys/x86" >/dev/null || { echo "could not fetch the 32-bit system libraries" >&2; exit 1; }
+# the HLSL compiler a converted program uses for D3DCompile (vkd3d-shader 1.19, LGPL; convert.sh copies it into the app)
+# (optional here: without it only programs that compile HLSL while running lack it; DAISY_FROM keeps the old app's copy)
+if [ -f "$X/vkd3d/hlslc" ]; then cp "$X/vkd3d/hlslc" "$X/vkd3d/hlslc-LICENSE.txt" "$C/Resources/bin/" || exit 1
+elif [ ! -f "$C/Resources/bin/hlslc" ]; then echo "note: no $X/vkd3d/hlslc: D3DCompile is not available in this build" >&2; fi
 cat > "$C/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -55,5 +60,12 @@ cat > "$C/Info.plist" <<'P'
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Windows game</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>None</string><key>LSItemContentTypes</key><array><string>public.item</string><string>public.folder</string></array></dict></array>
 </dict></plist>
 P
+# codesign --deep does not reach loose executables in Resources, and Apple silicon kills an arm64 binary that is
+# unsigned or whose signature no longer matches (Rosetta lets an x86_64 one run): the interpreters were edited above,
+# 7zz comes unsigned, and capstone's library is copied from a wheel
+strip -x "$C/MacOS/DAISY" "$C/Resources/bin/hlslc"   # no local symbol names in what ships (as release builds do)
+for f in "$C"/Resources/py/*/bin/python3.12 "$C"/Resources/py/*/lib/python3.12/site-packages/capstone/lib/libcapstone.dylib "$C/Resources/bin/7zz" "$C/Resources/bin/hlslc"; do
+    codesign -s - -f "$f" || { echo "could not sign $f" >&2; exit 1; }
+done
 codesign -s - -f --deep "$O" 2>/dev/null
 echo "built $O"

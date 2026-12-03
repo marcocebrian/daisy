@@ -15,7 +15,7 @@ static void n2w(const char *s, uint16_t *o, int n) { int i = 0; for (; s[i] && i
 /* ---- waveOut on Core Audio */
 typedef struct { AudioQueueRef q; uint64_t cb, inst; uint32_t mode; } wout;
 static void wdone(void *u, AudioQueueRef q, AudioQueueBufferRef b) { wout *o = u; w64_thread_attach(); uint8_t *h = b->mUserData; AudioQueueFreeBuffer(q, b); uint32_t f; memcpy(&f, h + 24, 4); f = (f & ~0x10u) | 1; memcpy(h + 24, &f, 4);
-    if (o->mode == 0x30000) ((WINAPI64 void (*)(void *, uint32_t, uint64_t, uint64_t, uint64_t))o->cb)(o, 0x3bd, o->inst, (uint64_t)h, 0); else if (o->mode == 0x50000) { void *w64_proc_or_missing(const char *, const char *); ((WINAPI64 int (*)(uint64_t))w64_proc_or_missing("KERNEL32.dll", "SetEvent"))(o->cb); } }
+    if (o->mode == 0x30000) ((WINAPI64 void (*)(void *, uint32_t, uint64_t, uint64_t, uint64_t))A64_FN(o->cb))(o, 0x3bd, o->inst, (uint64_t)h, 0); else if (o->mode == 0x50000) { void *w64_proc_or_missing(const char *, const char *); ((WINAPI64 int (*)(uint64_t))w64_proc_or_missing("KERNEL32.dll", "SetEvent"))(o->cb); } }
 #define WM(n, r, ...) W64(winmm, n, r, __VA_ARGS__)
 WM(waveOutOpen, uint32_t, wout **o, uint32_t dev, const uint16_t *f, uint64_t cb, uint64_t inst, uint32_t fl) {
     uint32_t tag = f[0], ch = f[1], rate = *(uint32_t *)(f + 2), al = f[6], bits = f[7]; if (tag == 0xfffe) tag = f[12]; if (tag != 1 && tag != 3) return 32; AudioStreamBasicDescription d = {rate, kAudioFormatLinearPCM, (tag == 3 ? kAudioFormatFlagIsFloat : bits > 8 ? kAudioFormatFlagIsSignedInteger : 0) | kAudioFormatFlagIsPacked, al, 1, al, ch, bits, 0}; if (fl & 1) return 0;
@@ -30,6 +30,8 @@ WM(waveOutGetNumDevs, uint32_t, void) { return 1; }
 WM(waveOutGetDevCapsW, uint32_t, uint64_t d, uint8_t *o, uint32_t n) { uint8_t c[132] = {0}; n2w("Mac sound", (uint16_t *)(c + 8), 32); uint32_t f = 0xfffff; memcpy(c + 72, &f, 4); c[76] = 2; memcpy(o, c, n < 132 ? n : 132); return 0; }
 WM(waveOutGetErrorTextW, uint32_t, uint32_t e, uint16_t *o, uint32_t n) { n2w("sound error", o, n); return 0; }
 WM(waveInGetNumDevs, uint32_t, void) { return 0; }
+WM(waveOutMessage, uint32_t, uint64_t d, uint32_t m, uint64_t a, uint64_t b) { return 8; }   /* MMSYSERR_NOTSUPPORTED */
+WM(waveInMessage, uint32_t, uint64_t d, uint32_t m, uint64_t a, uint64_t b) { return 8; }
 WM(timeBeginPeriod, uint32_t, uint32_t p) { return 0; }
 WM(timeEndPeriod, uint32_t, uint32_t p) { return 0; }
 WM(timeGetTime, uint32_t, void) { return (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
@@ -39,12 +41,12 @@ W64(advapi32, SystemFunction036, uint8_t, void *p, uint32_t n) { arc4random_buf(
 W64(advapi32, CryptAcquireContextA, int, void **h, void *a, void *b, uint32_t t, uint32_t f) { *h = (void *)1; return 1; }
 W64(advapi32, CryptGenRandom, int, void *h, uint32_t n, void *p) { arc4random_buf(p, n); return 1; }
 W64(advapi32, CryptReleaseContext, int, void *h, uint32_t f) { return 1; }
-W64(advapi32, RegQueryValueExA, int, void *k, void *n, void *r, void *t, void *d, void *s) { return 2; }
-W64(advapi32, RegQueryValueExW, int, void *k, void *n, void *r, void *t, void *d, void *s) { return 2; }
 W64(bcrypt, BCryptGenRandom, uint32_t, void *h, void *p, uint32_t n, uint32_t f) { arc4random_buf(p, n); return 0; }
 static void appdata(void) { char p[1024]; if (w64_hpath("C:\\daisy\\AppData", p, 1024)) mkdir(p, 0755); }
 W64(shell32, SHGetFolderPathA, uint32_t, void *w, int id, void *t, uint32_t f, char *o) { appdata(); strcpy(o, "C:\\daisy\\AppData"); return 0; }
 W64(shell32, SHGetFolderPathW, uint32_t, void *w, int id, void *t, uint32_t f, uint16_t *o) { appdata(); n2w("C:\\daisy\\AppData", o, 260); return 0; }
+W64(shell32, SHGetSpecialFolderPathW, int, void *w, uint16_t *o, int id, int mk) { return w_shell32_SHGetFolderPathW(w, id, 0, 0, o) == 0; }
+W64(shell32, SHGetSpecialFolderPathA, int, void *w, char *o, int id, int mk) { return w_shell32_SHGetFolderPathA(w, id, 0, 0, o) == 0; }
 W64(shell32, CommandLineToArgvW, uint16_t **, const uint16_t *c, int *n) { uint16_t **v = calloc(66, 8); int k = 0; while (*c && k < 64) { while (*c == ' ') c++; if (!*c) break; int q = 0; uint16_t *o = malloc(2 * 1024), *p = o; while (*c && (q || *c != ' ') && p - o < 1023) { if (*c == '"') q = !q; else *p++ = *c; c++; } *p = 0; v[k++] = o; } *n = k; return v; }
 W64(shell32, DragAcceptFiles, void, void *w, int a) {}
 W64(shlwapi, PathFileExistsW, int, const uint16_t *w) { char b[1024], p[1024]; int ok = w64_wide(w, b, 1024) && w64_hpath(b, p, 1024) && !access(p, F_OK); if (!ok) *(uint32_t *)(w64_teb() + 0x68) = 2; return ok; }
@@ -54,7 +56,6 @@ W64(ole32, CoUninitialize, void, void) {}
 W64(ole32, CoTaskMemFree, void, void *p) { free(p); }
 W64(ole32, PropVariantClear, uint32_t, void *p) { return 0; }
 W64(ole32, CLSIDFromString, uint32_t, void *s, uint8_t *g) { memset(g, 0, 16); return 0x800401f3u; }
-W64(version, GetFileVersionInfoSizeA, uint32_t, void *n, void *h) { return 0; }
 W64(setupapi, SetupDiGetClassDevsA, void *, void *g, void *e, void *w, uint32_t f) { return (void *)-1; }
 W64(setupapi, SetupDiDestroyDeviceInfoList, int, void *h) { return 1; }
 W64(setupapi, SetupDiEnumDeviceInterfaces, int, void *a, void *b, void *c, uint32_t i, void *d) { *(uint32_t *)(w64_teb() + 0x68) = 259; return 0; }
@@ -79,14 +80,15 @@ W64(shlwapi, PathIsUNCW, int, const uint16_t *p) { return p[0] == '\\' && p[1] =
 W64(shell32, SHGetKnownFolderPath, uint32_t, void *g, uint32_t f, void *t, uint16_t **o) { appdata(); *o = malloc(64); n2w("C:\\daisy\\AppData", *o, 32); return 0; }
 W64(shell32, ExtractIconW, void *, void *h, void *f, uint32_t i) { return 0; }
 W64(shell32, ShellExecuteW, int64_t, void *w, void *o, void *f, void *p, void *d, int s) { return 2; }
-W64(shell32, Shell_NotifyIconW, int, uint32_t m, void *d) { return 1; }
 W64(ole32, CoInitialize, uint32_t, void *r) { return 0; }
 W64(ole32, OleInitialize, uint32_t, void *r) { return 0; }
 W64(ole32, OleUninitialize, void, void) {}
 W64(ole32, RegisterDragDrop, uint32_t, void *w, void *t) { return 0; }
 W64(ole32, RevokeDragDrop, uint32_t, void *w) { return 0; }
-W64(advapi32, GetUserNameA, int, char *o, uint32_t *n) { strcpy(o, "Player"); *n = 7; return 1; }
-W64(advapi32, GetUserNameW, int, uint16_t *o, uint32_t *n) { n2w("Player", o, 7); *n = 7; return 1; }
+/* a short buffer (PuTTY asks with none first, to learn the size) gets the size and ERROR_INSUFFICIENT_BUFFER */
+static int user_short(void *o, uint32_t *n) { if (o && n && *n >= 7) return 0; if (n) *n = 7; *(uint32_t *)(w64_teb() + 0x68) = 122; return 1; }
+W64(advapi32, GetUserNameA, int, char *o, uint32_t *n) { if (user_short(o, n)) return 0; strcpy(o, "Player"); *n = 7; return 1; }
+W64(advapi32, GetUserNameW, int, uint16_t *o, uint32_t *n) { if (user_short(o, n)) return 0; n2w("Player", o, 7); *n = 7; return 1; }
 W64(advapi32, OpenProcessToken, int, void *p, uint32_t a, void **t) { *t = (void *)1; return 1; }
 W64(advapi32, RegCreateKeyExW, int, void *k, void *n, uint32_t r, void *c, uint32_t o, uint32_t s, void *a, void **h, void *d) { return 5; }
 W64(dbghelp, SymInitializeW, int, void *p, void *s, int i) { return 0; }
@@ -94,5 +96,3 @@ W64(dbghelp, SymSetOptions, uint32_t, uint32_t o) { return o; }
 W64(winmm, timeGetDevCaps, uint32_t, uint32_t *o, uint32_t n) { o[0] = 1; o[1] = 1000000; return 0; }
 W64(winmm, midiOutGetNumDevs, uint32_t, void) { return 0; }
 W64(iphlpapi, GetAdaptersAddresses, uint32_t, uint32_t f, uint32_t g, void *r, void *a, uint32_t *n) { return 232; }
-W64(gdi32, ChoosePixelFormat, int, void *d, void *f) { return 0; }
-W64(gdi32, SwapBuffers, int, void *d) { return 0; }

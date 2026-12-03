@@ -125,6 +125,11 @@ M(ID3D12Device6, SetBackgroundProcessingMode, uint32_t, t12 *t, uint32_t a, uint
 M(ID3D12Device5, CreateStateObject, uint32_t, t12 *t, const void *d, const void *iid, void **o) { *o = 0; once12("ray tracing pipeline refused"); return E_FAIL; }
 M(ID3D12Device5, RemoveDevice, void, t12 *t) {}
 M(ID3D12Device5, EnumerateMetaCommands, uint32_t, t12 *t, uint32_t *n, void *d) { *n = 0; return 0; }
+/* shared names, memory a program already owns and tiled memory have no Metal counterpart here; a program that asks gets a plain refusal and goes on without */
+M(ID3D12Device, OpenSharedHandleByName, uint32_t, t12 *t, const uint16_t *nm, uint32_t ac, void **h) { *h = 0; return 0x80004001u; }
+M(ID3D12Device4, OpenExistingHeapFromAddress, uint32_t, t12 *t, const void *p, const void *iid, void **o) { *o = 0; return 0x80004001u; }
+M(ID3D12Device4, OpenExistingHeapFromFileMapping, uint32_t, t12 *t, void *f, const void *iid, void **o) { *o = 0; return 0x80004001u; }
+M(ID3D12Device4, CreateReservedResource1, uint32_t, t12 *t, const uint8_t *d, uint32_t st, const void *cv, void *ps, const void *iid, t12 **o) { *o = 0; once12("tiled resource refused"); return E_INVALIDARG; }
 M(ID3D12Device4, CreateProtectedResourceSession, uint32_t, t12 *t, const void *d, const void *iid, void **o) { *o = 0; return E_FAIL; }
 M(ID3D12Device, CreateSharedHandle, uint32_t, t12 *t, void *o, void *a, uint32_t ac, void *n, void **h) { *h = 0; return E_FAIL; }
 M(ID3D12Device, OpenSharedHandle, uint32_t, t12 *t, void *h, const void *iid, void **o) { *o = 0; return E_FAIL; }
@@ -275,13 +280,39 @@ M(ID3D12CommandQueue, Wait, uint32_t, t12 *q, t12 *f, uint64_t v) { @autorelease
 static uint64_t g12fold; static const void *g12gs; static uint64_t g12gsn; /* a geometry shader folded into the vertex shader at build (tools/gsmerge.py) */
 static int g12x; static char g12xt[4096]; /* stages merged into one vertex shader (tools/stagemerge.py) */
 static void keep12(const char *dir, const void *c, uint64_t n) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, fnv(c, n)); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(c, 1, n, f); fclose(f); } }
-static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs, int emu, id<MTLFunction> *fn) { /* converted function and what the converter said about it */
-    uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : ""); NSString *b = [g12sc stringByAppendingPathComponent:[NSString stringWithUTF8String:nm]]; NSError *e = nil; id<MTLLibrary> L = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[b stringByAppendingPathExtension:@"metallib"]] error:&e]; NSData *j = [NSData dataWithContentsOfFile:[b stringByAppendingPathExtension:@"json"]];
+static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) { /* one converted function: <b>.metallib and what the converter said about it (<b>.json) */
+    NSError *e = nil; id<MTLLibrary> L = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[b stringByAppendingPathExtension:@"metallib"]] error:&e]; NSData *j = [NSData dataWithContentsOfFile:[b stringByAppendingPathExtension:@"json"]];
     if (L && j) { NSDictionary *r = [NSJSONSerialization JSONObjectWithData:j options:0 error:nil]; NSString *en = r[@"EntryPoint"]; *fn = [L newFunctionWithName:en]; if (!*fn && L.functionNames.count) *fn = [L newFunctionWithName:L.functionNames[0]]; [L release]; return r; }
-    static int said; const char *dir = getenv("W64_LEARN_DIR"); if (said++ < 20) fprintf(stderr, "d3d12: MISSING SHADER %s (%.4s, %llu bytes)\n", nm, (char *)code, n);
+    [L release]; return nil; }
+/* A shader the app was not built with is converted the moment the program creates it, by the converter the app carries
+   (Contents/Helpers/conv12, put there by convert.sh): its request alone goes to a temporary folder, the result to
+   <learn>/out, where the next start finds it. A program that loads thousands of pipelines pays once, on its first run. */
+static int conv12_now(const char *dir, const char *k, uint64_t h0, uint64_t rh, int emu) {
+    static char tool[1024]; if (!tool[0]) snprintf(tool, sizeof tool, "%s/Contents/Helpers/conv12", [NSBundle mainBundle].bundlePath.fileSystemRepresentation);
+    if (access(tool, X_OK)) return 0;
+    char t[1200], a[1300], d[1300], q[1300], r[1300], out[1200]; snprintf(t, sizeof t, "%s/live-XXXXXX", dir); if (!mkdtemp(t)) return 0;
+    snprintf(out, sizeof out, "%s/out", dir); mkdir(out, 0755);
+    snprintf(a, sizeof a, "%s/%016llx.dxc", dir, h0); snprintf(d, sizeof d, "%s/%016llx.dxc", t, h0); int ok = !link(a, d);
+    snprintf(a, sizeof a, "%s/%016llx.rts", dir, rh); snprintf(r, sizeof r, "%s/%016llx.rts", t, rh); ok = ok && !link(a, r);
+    snprintf(q, sizeof q, "%s/%s_%016llx_%016llx.%s", t, k, h0, rh, emu ? "reqg" : "req"); int fd = ok ? open(q, O_CREAT | O_WRONLY, 0644) : -1; ok = fd >= 0; if (fd >= 0) close(fd);
+    pid_t pid; char *argv[] = {tool, t, out, 0};
+    if (ok && !posix_spawn(&pid, tool, 0, 0, argv, environ)) {   /* bounded: 30 s, then the shader stays missing (and recorded) */
+        int st = 0, done = 0; for (int i = 0; i < 600 && !done; i++) { if (waitpid(pid, &st, WNOHANG) == pid) done = 1; else usleep(50000); }
+        if (!done) { kill(pid, SIGKILL); waitpid(pid, &st, 0); fprintf(stderr, "d3d12: the shader converter took over 30 s on %s\n", q); }
+        ok = done && WIFEXITED(st) && !WEXITSTATUS(st);
+    } else ok = 0;
+    unlink(d); unlink(r); unlink(q); rmdir(t); return ok; }
+static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs, int emu, id<MTLFunction> *fn) { /* converted function and what the converter said about it */
+    uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : ""); NSString *N = [NSString stringWithUTF8String:nm];
+    NSDictionary *r0 = load12([g12sc stringByAppendingPathComponent:N], fn); if (r0) return r0;
+    const char *dir = getenv("W64_LEARN_DIR"); NSString *lo = dir ? [[NSString stringWithUTF8String:dir] stringByAppendingPathComponent:@"out"] : nil;
+    if (lo && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;   /* converted on an earlier run */
+    static int said; if (said++ < 20) fprintf(stderr, "d3d12: MISSING SHADER %s (%.4s, %llu bytes)\n", nm, (char *)code, n);
     if (dir && g12fold && !g12x) { char p[1200]; FILE *f; uint64_t gh = fnv(g12gs, g12gsn); snprintf(p, 1200, "%s/%016llx.dxc", dir, gh); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(g12gs, 1, g12gsn, f); fclose(f); } snprintf(p, 1200, "%s/%016llx_%016llx_%016llx_%016llx.reqm", dir, h, h0, gh, rs->hash); if ((f = fopen(p, "wb"))) fclose(f); }
     if (dir) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, h0); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(code, 1, n, f); fclose(f); } snprintf(p, 1200, "%s/%016llx.rts", dir, rs->hash); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(rs->blob, 1, rs->blobn, f); fclose(f); } if (!g12fold || g12x) { if (g12x) snprintf(p, 1200, "%s/%016llx_%016llx.reqx", dir, g12fold, rs->hash); else snprintf(p, 1200, "%s/%s_%016llx_%016llx.%s", dir, k, h, rs->hash, emu ? "reqg" : "req"); if ((f = fopen(p, "wb"))) { if (g12x) fputs(g12xt, f); fclose(f); } } }
-    [L release]; return nil; }
+    if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) {
+        static int conv; if (conv++ < 20) fprintf(stderr, "d3d12: converted %s now\n", nm); return r0; }
+    return nil; }
 typedef struct { t12 *rs; const void *c[8]; uint64_t n[8]; const uint32_t *blend; uint32_t mask; const uint32_t *rast, *ds; const uint8_t *il; uint32_t nil_, topo, nrt; const uint32_t *fmts; uint32_t dsv, samples; const uint32_t *so; } pdesc; /* VS PS DS HS GS CS */
 static id<MTLRenderPipelineState> variant(struct pso12 *p, const uint32_t *stride) { if (p->rps && !memcmp(stride, p->stride0, sizeof p->stride0)) return p->rps;
     @synchronized (p->var) { NSData *key = [NSData dataWithBytes:stride length:128]; id<MTLRenderPipelineState> r = p->var[key]; if (r) return r; MTLRenderPipelineDescriptor *d = [[p->rd copy] autorelease];
@@ -446,6 +477,11 @@ G(ExecuteIndirect, void, t12 *s, uint32_t max, t12 *ab, uint64_t ao, t12 *cbuf, 
     if (vb && L->pso && L->pso->P && !L->pso->P->compute && !L->pso->P->vx) { uint32_t tp = L->topo, nv = tp == 1 ? 1 : tp == 2 || tp == 3 ? 2 : 3; t12 *o = L->pso, *pv = pull12(o->P, nv); if (!pv) return; L->pso = pv; L->pdirty = 1; ei12(l, s, max, ab, ao, cbuf, co); L->pso = o; L->pdirty = 1; return; }
     ei12(l, s, max, ab, ao, cbuf, co); }
 G(SetPipelineState, void, t12 *p) { if (l->L->pso != p) { l->L->pso = p; l->L->pdirty = 1; } }
+/* 64-bit copy atomics and acceleration structure copies: no Metal form, so recorded as nothing and said once */
+M(ID3D12GraphicsCommandList6, AtomicCopyBufferUINT, void, t12 *l, t12 *d, uint64_t dof, t12 *s, uint64_t sof, uint32_t n, void *a, void *b) { once12("atomic buffer copy ignored"); }
+M(ID3D12GraphicsCommandList6, AtomicCopyBufferUINT64, void, t12 *l, t12 *d, uint64_t dof, t12 *s, uint64_t sof, uint32_t n, void *a, void *b) { once12("atomic buffer copy ignored"); }
+M(ID3D12GraphicsCommandList4, EmitRaytracingAccelerationStructurePostbuildInfo, void, t12 *l, void *d, uint32_t n, const uint64_t *p) { once12("ray tracing build info ignored"); }
+M(ID3D12GraphicsCommandList4, CopyRaytracingAccelerationStructure, void, t12 *l, uint64_t d, uint64_t s, uint32_t m) { once12("ray tracing copy ignored"); }
 M(ID3D12GraphicsCommandList4, SetPipelineState1, void, t12 *l, t12 *p) { once12("ray tracing state ignored"); }
 M(ID3D12GraphicsCommandList4, DispatchRays, void, t12 *l, void *d) { once12("ray dispatch ignored"); }
 M(ID3D12GraphicsCommandList4, BuildRaytracingAccelerationStructure, void, t12 *l, void *d, uint32_t n, void *p) { once12("ray tracing build ignored"); }
@@ -555,7 +591,8 @@ G(EndQuery, void, t12 *h, uint32_t ty, uint32_t i) { @autoreleasepool { if (ty =
 G(ResolveQueryData, void, t12 *h, uint32_t ty, uint32_t s, uint32_t n, t12 *d, uint64_t off) { @autoreleasepool { if (!l->cb || !n) return; uint32_t z = h->htype == 2 ? 88 : 8; [blit12(l) copyFromBuffer:h->buf sourceOffset:s * z toBuffer:d->buf destinationOffset:off size:n * z]; } }
 /* ---- presenting */
 typedef struct { t12 *q, *b[8]; uint32_t n, cur; } sw12;
-static void swbufs(obj *s) { sw12 *w = s->priv; for (uint32_t i = 0; i < w->n; i++) { if (w->b[i]) t_release(w->b[i]); uint8_t d[56] = {0}; *(uint32_t *)d = 3; *(uint64_t *)(d + 16) = s->st[0]; *(uint32_t *)(d + 24) = s->st[1]; *(uint16_t *)(d + 28) = 1; *(uint16_t *)(d + 30) = 1; *(uint32_t *)(d + 32) = s->st[4]; *(uint32_t *)(d + 36) = 1; *(uint32_t *)(d + 48) = 1; mkres(1, 0, d, &w->b[i]); } w->cur = 0; }
+static void sw12_count(obj *s, uint32_t n) { if (n) ((sw12 *)s->priv)->n = n > 8 ? 8 : n; }
+static void swbufs(obj *s) { sw12 *w = s->priv; for (uint32_t i = w->n; i < 8; i++) if (w->b[i]) { t_release(w->b[i]); w->b[i] = 0; } for (uint32_t i = 0; i < w->n; i++) { if (w->b[i]) t_release(w->b[i]); uint8_t d[56] = {0}; *(uint32_t *)d = 3; *(uint64_t *)(d + 16) = s->st[0]; *(uint32_t *)(d + 24) = s->st[1]; *(uint16_t *)(d + 28) = 1; *(uint16_t *)(d + 30) = 1; *(uint32_t *)(d + 32) = s->st[4]; *(uint32_t *)(d + 36) = 1; *(uint32_t *)(d + 48) = 1; mkres(1, 0, d, &w->b[i]); } w->cur = 0; }
 static void sw12_make(obj *s, t12 *q, uint32_t n) { sw12 *w = calloc(1, sizeof *w); w->q = q; w->n = n < 1 ? 1 : n > 8 ? 8 : n; s->priv = w; s->iface = "IDXGISwapChain4"; s->also = "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain IDXGISwapChain1 IDXGISwapChain2 IDXGISwapChain3"; s->vt = vtfor("IDXGISwapChain4"); swbufs(s); }
 static uint32_t present12(obj *s, uint32_t sync, uint32_t fl) { @autoreleasepool { if (fl & 1) return 0; exhume(); if (g12gpt && g12frame == g12gpt + 3) tsreport12(); if (!g12frame++) { if (getenv("W64_WATCH")) g12watch = atol(getenv("W64_WATCH")); if (getenv("W64_GPUTIME")) g12gpt = atol(getenv("W64_GPUTIME")); } sw12 *w = s->priv; t12 *b = w->b[w->cur]; int qi = qidx(w->q->ltype); setcommit(); s->layer.displaySyncEnabled = sync != 0; MTLPixelFormat p = b->tex.pixelFormat; if (s->layer.pixelFormat != p) s->layer.pixelFormat = p; id<CAMetalDrawable> dr = nil; static uint64_t n, t0; n++; if (n == 60) fprintf(stderr, "d3d12: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "d3d12: %.1f fps (600 frames)\n", 600e9 / (t - t0)); t0 = t; }
     id<MTLCommandBuffer> cb = [g12q[qi] commandBuffer]; id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder]; [e waitForFence:g12f[qi]]; if (dr && dr.texture.pixelFormat == p && dr.texture.width == b->tex.width && dr.texture.height == b->tex.height) [e copyFromTexture:b->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(b->tex.width, b->tex.height, 1) toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -574,6 +611,34 @@ M(IDXGISwapChain2, SetSourceSize, uint32_t, obj *s, uint32_t w, uint32_t h) { re
 M(IDXGISwapChain4, SetHDRMetaData, uint32_t, obj *s, uint32_t t, uint32_t n, void *d) { return 0; }
 M(IDXGISwapChain3, ResizeBuffers1, uint32_t, obj *s, uint32_t n, uint32_t w, uint32_t h, uint32_t f, uint32_t fl, const uint32_t *m, void **q) { WINAPI64 uint32_t (*r)(obj *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) = (void *)s->vt[13]; return r(s, n, w, h, f, fl); }
 /* newer DXGI */
+/* IDXGIObject and the older DXGI methods a Direct3D 12 program reaches for: private data is accepted and forgotten (as for the other objects),
+   parents are the factory and adapter that exist, and what needs a compositor or a display mode switch is refused the way a headless adapter would */
+#define DXGI_BAD 0x887a0001u
+#define DXGI_UNSUPPORTED 0x887a0004u
+static WINAPI64 uint32_t qi_of(obj *o, const void *iid, void **out) { return ((WINAPI64 uint32_t (*)(void *, const void *, void **))o->vt[0])(o, iid, out); }
+static WINAPI64 uint32_t x_unsupported(void *t) { return DXGI_UNSUPPORTED; }
+static WINAPI64 uint32_t x_badcall(void *t) { return DXGI_BAD; }
+static WINAPI64 uint32_t x_cookie(void *t, void *h, uint32_t *c) { if (c) *c = 1; return 0; }
+static WINAPI64 uint32_t x_parent_adapter(obj *t, const void *iid, void **o) { obj *f = fac(); c_release(f); return qi_of(g_ada, iid, o); }
+static WINAPI64 uint32_t x_parent_factory(obj *t, const void *iid, void **o) { obj *f = fac(); uint32_t r = qi_of(f, iid, o); c_release(f); return r; }
+#define PRIV(I) W64ADDR(I, GetPrivateData, c_getpriv) W64ADDR(I, SetPrivateData, c_zero) W64ADDR(I, SetPrivateDataInterface, c_zero)
+PRIV(IDXGIFactory1) PRIV(IDXGIAdapter1) PRIV(IDXGIOutput) PRIV(IDXGISwapChain) PRIV(IDXGIDevice1)
+W64ADDR(IDXGIFactory1, GetParent, x_badcall) W64ADDR(IDXGIOutput, GetParent, x_parent_adapter) W64ADDR(IDXGIDevice1, GetParent, x_parent_adapter) W64ADDR(IDXGISwapChain, GetParent, x_parent_factory)
+/* the swap chain's device is the queue it presents on (Direct3D 12) or the device (Direct3D 11) */
+M(IDXGISwapChain, GetDevice, uint32_t, obj *s, const void *iid, void **o) { sw12 *w = s->priv; if (w) return t_qi(w->q, iid, o); return qi_of(g_device, iid, o); }
+M(IDXGISwapChain1, GetCoreWindow, uint32_t, obj *s, const void *iid, void **o) { *o = 0; return DXGI_BAD; }
+M(IDXGISwapChain1, GetRestrictToOutput, uint32_t, obj *s, obj **o) { *o = 0; return 0; }
+M(IDXGISwapChain1, SetBackgroundColor, uint32_t, obj *s, const float *c) { return 0; }
+M(IDXGISwapChain1, GetBackgroundColor, uint32_t, obj *s, float *c) { memset(c, 0, 16); return 0; }
+M(IDXGISwapChain1, GetRotation, uint32_t, obj *s, uint32_t *r) { *r = 1; return 0; }
+M(IDXGISwapChain2, SetMatrixTransform, uint32_t, obj *s, const float *m) { return DXGI_BAD; }
+M(IDXGISwapChain2, GetMatrixTransform, uint32_t, obj *s, float *m) { return DXGI_BAD; }
+M(IDXGIFactory2, CreateSwapChainForCoreWindow, uint32_t, obj *t, void *d, void *w, const void *c, void *r, obj **o) { *o = 0; return DXGI_UNSUPPORTED; }
+M(IDXGIFactory2, CreateSwapChainForComposition, uint32_t, obj *t, void *d, const void *c, void *r, obj **o) { *o = 0; return DXGI_UNSUPPORTED; }
+W64ADDR(IDXGIFactory2, RegisterStereoStatusWindow, x_cookie) W64ADDR(IDXGIFactory2, RegisterStereoStatusEvent, x_cookie) W64ADDR(IDXGIFactory2, RegisterOcclusionStatusEvent, x_cookie)
+W64ADDR(IDXGIOutput, GetGammaControl, x_unsupported) W64ADDR(IDXGIOutput, SetDisplaySurface, x_unsupported) W64ADDR(IDXGIOutput, GetDisplaySurfaceData, x_unsupported)
+W64ADDR(IDXGIDevice1, CreateSurface, x_unsupported)
+M(IDXGIDevice1, QueryResourceResidency, uint32_t, obj *t, void **r, uint32_t *st, uint32_t n) { for (uint32_t i = 0; i < n; i++) st[i] = 1; return 0; }
 M(IDXGIFactory4, EnumAdapterByLuid, uint32_t, obj *t, uint64_t l, const void *iid, obj **o) { return f_enum(t, 0, o); }
 M(IDXGIFactory4, EnumWarpAdapter, uint32_t, obj *t, const void *iid, obj **o) { *o = 0; return 0x887a0002u; }
 M(IDXGIFactory3, GetCreationFlags, uint32_t, obj *t) { return 0; }

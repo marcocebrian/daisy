@@ -5,6 +5,17 @@
 # ~/Library/Application Support/DAISY/Games/<title>.
 # Python, capstone and 7-Zip ship inside the app; only Apple's compiler (Command Line Tools) comes from the system.
 # Output the app reads: "STAGE <text>", "PROGRESS <0-100>", and last "DONE <folder>" or "FAILED: <reason>".
+# The machine code of a converted program, for 32-bit and 64-bit programs alike: native code for the Mac it is
+# converted on (arm64 on Apple silicon, x86_64 on Intel). hw.optional.arm64 is 1 on Apple silicon even when this script
+# runs under Rosetta. DAISY_ARCH overrides it: x86_64 (through Rosetta on Apple silicon), arm64, or universal (both).
+# Plug-ins keep x86_64 unless DAISY_ARCH says otherwise: their arm64 build has not been run in a host yet.
+if [ -n "$DAISY_ARCH" ]; then ARCH="$DAISY_ARCH"
+elif [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH=arm64
+else ARCH=x86_64; fi
+A64="$ARCH"; PARCH="${DAISY_ARCH:-x86_64}"
+# 32-bit games stay x86-64 (Rosetta) unless DAISY_ARCH asks: the native arm64 build of a 32-bit game has not run a
+# real game yet, and C&C 3's baked edits and the speed work (SSE terrain ray, x87 to SSE) are measured on x86-64
+ARCH32="${DAISY_ARCH:-x86_64}"
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
 # the app goes where Mac software goes, so Launchpad and Spotlight list it; the program's own files (game data,
 # saves it writes, learned shaders) stay in Application Support, named by Contents/Resources/daisy-root
@@ -35,7 +46,7 @@ check >/dev/null || { echo "FAILED: Apple's developer tools are not installed ye
 
 echo "STAGE Preparing"; echo "PROGRESS 0"
 mkdir -p "$K"; rsync -a --delete "$R/kit/" "$K/kit/" || { echo "FAILED: could not copy the tools"; exit 1; }
-W="$K/work"; rm -rf "$W"; mkdir -p "$W"
+W="${DAISY_WORK:-$K/work}"; rm -rf "$W"; mkdir -p "$W"   # DAISY_WORK: a separate folder, so two conversions can run at once
 # ---- plug-ins: old 32-bit Mac VST 2 bundles (.vst) and Windows VST 2 plug-ins (.dll), given alone, in a folder, a
 # zip or a disk image. Each becomes a 64-bit VST 2 in ~/Library/Audio/Plug-Ins/VST and, for an effect or instrument,
 # an Audio Unit in .../Components. A 64-bit host reserves the low 4 GB the rewritten code needs, so the plug-in a host
@@ -83,14 +94,14 @@ plugins_run() {   # converts and installs everything in PLUGS, then ends the run
         win32)
             echo "STAGE Rewriting $t"; echo "PROGRESS $((5 + 85 * (k - 1) / total))"
             "$PY" -I -B "$K/kit/tools/winplug.py" stage "$V" "$B/data" || { echo "SKIP $t: could not copy its files"; rm -rf "$B"; continue; }
-            if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$B/o" "$(basename "$V")" --auto --plugin > "$B/build.log" 2>&1; then :; fi
+            if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$B/o" "$(basename "$V")" --auto --plugin --arch "$PARCH" > "$B/build.log" 2>&1; then :; fi
             HELPER="$B/o/$(printf '%s' "$t" | tr 'A-Z' 'a-z')"
             [ -x "$HELPER" ] || { echo "SKIP $t: could not be rewritten ($(grep -m1 -E 'error|FAILED|not supported' "$B/build.log"))"; rm -rf "$B"; continue; }
             ln -s ../data "$B/o/data"; DATA="$B/data";;
         win64)
             echo "STAGE Rewriting $t"; echo "PROGRESS $((5 + 85 * (k - 1) / total))"
             "$PY" -I -B "$K/kit/tools/winplug.py" stage "$V" "$B/data" || { echo "SKIP $t: could not copy its files"; rm -rf "$B"; continue; }
-            MACOSX_DEPLOYMENT_TARGET=13.0 DAISY_HOST=local DAISY_OUT="$B/o" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$B/data" "$(basename "$V")" "$n" --plugin > "$B/build.log" 2>&1
+            MACOSX_DEPLOYMENT_TARGET=13.0 DAISY_HOST=local DAISY_OUT="$B/o" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$B/data" "$(basename "$V")" "$n" --plugin --arch "$PARCH" > "$B/build.log" 2>&1
             HELPER="$B/o/$n.app/Contents/MacOS/$n"
             [ -x "$HELPER" ] || { echo "SKIP $t: could not be rewritten ($(grep -m1 -E 'error|failed|not supported' "$B/build.log"))"; rm -rf "$B"; continue; }
             ln -s "$B/o/data" "$(dirname "$HELPER")/data"; DATA="$B/o/data";;
@@ -193,6 +204,9 @@ if [ -d "$MA/Contents/MacOS" ]; then
             case " $ar " in *" x86_64 "*|*" arm64 "*) has64=1; continue;; esac
             case " $ar " in *" i386 "*) ;; *) continue;; esac
             any32=1; thin="$B/thin"; case "$ar" in i386) cp "$x" "$thin";; *) lipo -thin i386 "$x" -o "$thin" || continue;; esac
+            # only programs (Mach-O file type 2): a library beside the program (Firefox keeps a 14 MB XUL there) is
+            # not a program to try, and rewriting it only to find no main took over half an hour
+            [ "$(od -An -tu4 -j12 -N4 "$thin" | tr -d ' ')" = 2 ] || continue
             echo "STAGE Rewriting $(basename "$x")"; echo "PROGRESS 15"
             if [ $pass = sdl ]; then
                 M32_REQUIRE_SDL=1 MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build_m32.py" "$thin" "$B/o" >> "$B/build.log" 2>&1 && [ -x "$B/o/program" ] && { ok=1; break 2; }
@@ -228,6 +242,12 @@ if [ -d "$MA/Contents/MacOS" ]; then
     rm -rf "$D"; mkdir -p "$OUT"; mv "$B" "$D"; chmod 755 "$D"; cd "$D" || exit 1
     [ "$n" = "$t" ] || mv "$n.app" "$t.app"
     /usr/libexec/PlistBuddy -c "Set :CFBundleName $t" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+    # App Nap stretched the timers of a program whose window was covered (Audacity sat on its splash screen for
+    # minutes, each start-up sleep taking seconds): a converted program keeps its timing in the background, as on Windows
+    /usr/libexec/PlistBuddy -c "Add :LSAppNapIsDisabled bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+    # plain http:// is allowed, as it is on Windows and on the Macs these old apps came from (App Transport Security
+    # refused TrackMania's master server, http://nations.trackmaniaforever.com, so the game said it was not online)
+    /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
     # the app's own icon: an app bundle keeps its own Info.plist and icon; an SDL game gets the largest .icns its bundle
     # carried (now in data); DAISY's only when there is none
     if [ "$kind" != app ]; then
@@ -258,6 +278,12 @@ largs=$(get args); launcher=$(get launcher)   # a launcher's game: the program i
 whole="$1"; [ -d "$1" ] || whole="$W/game"; whole=$(cd "$whole" 2>/dev/null && pwd -P); ff=$(cd "$f" 2>/dev/null && pwd -P)
 case "$ff/" in "$whole"/*) [ "$bits" = 64 ] && top="$whole";; esac
 [ -n "$exe" ] || { echo "FAILED: no Windows program found"; exit 1; }
+# a Steam download: the game's app id beside its program (steam_appid.txt), so the Steam bridge can tell Steam for Mac
+# which game this is, as Steam's own SDK has a developer do on Windows
+if ls "$f"/[sS]team_api*.dll >/dev/null 2>&1 && [ ! -f "$f/steam_appid.txt" ]; then
+    aid=$("$PY" -I -B "$K/kit/tools/steam_appid.py" "$f" "$top" 2>/dev/null)
+    [ -n "$aid" ] && printf '%s\n' "$aid" > "$f/steam_appid.txt" 2>/dev/null
+fi
 [ "$bits" = 64 ] || [ "$bits" = 32 ] || { echo "FAILED: $exe is not a 32-bit or 64-bit Windows program"; exit 1; }
 echo "PROGRESS 12"
 
@@ -267,12 +293,17 @@ if [ -d "$in" ]; then in=$(basename "$in")
      # a folder with a generic name is titled after its program instead (Compil32.exe in "data" becomes Compil32)
      case "$(printf '%s' "$in" | tr 'A-Z' 'a-z')" in data|bin|bin64|bin32|x64|x86|x86_64|win64|win32|binaries|program|programs|app|files|game|release|tmp|'') e0=$(basename "$exe"); in="${e0%.*}";; esac
 else n0=$(basename "$in"); n0="${n0%.*}"; in=$(basename "$(dirname "$in")")
-     case "$1" in *.[eE][xX][eE]) case "$in" in Downloads|Desktop|Documents|bin|x64|x86_64|Win64|Binaries|tmp|'') in="$n0";; esac;; *) in="$n0";; esac
+     # a bare .exe is titled after itself: titled after its folder, every program dropped from one folder became
+     # the same app and overwrote the others ("w32"). Only a generic name (game.exe, launcher.exe) takes the folder's.
+     case "$1" in *.[eE][xX][eE]) case "$(printf '%s' "$n0" | tr 'A-Z' 'a-z')" in game|launcher|start|play|run|main|app|client|program|setup|install|installer) case "$in" in Downloads|Desktop|Documents|bin|x64|x86_64|Win64|Binaries|tmp|'') in="$n0";; esac;; *) in="$n0";; esac;; *) in="$n0";; esac
 fi
 t="${DAISY_TITLE:-$in}"; t=$(printf '%s' "$t" | tr -d '/:'); n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9' | cut -c1-24); [ -n "$n" ] || n=game
 case "$t" in ''|.|..|-*|*/*) t="$n";; esac   # the folder below is replaced: it must be a plain child of OUT
 D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1
 [ -n "$launcher" ] && echo "LAUNCHER $launcher runs $exe${largs:+ ($largs)}"
+# a failed conversion leaves its copy of the game behind; four of them filled a 1 TB disk and the next conversion
+# could not even copy its files. On success the folder has been moved into place, so this removes nothing.
+trap 'rm -rf "$B"' EXIT
 echo "STAGE Rewriting $(basename "$exe")"
 # daisy64 prints "@P <stage> <fraction>"; each stage owns a slice of the bar: rewrite 12-50, copy 50-60, compile 60-97
 known=$("$PY" -I -B -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2].lower(), ""))' "$K/kit/tools/known.json" "$(basename "$exe")" 2>/dev/null)   # start-up settings a known program needs
@@ -284,28 +315,43 @@ plug=""; np=$(find "$top" -mindepth 2 -maxdepth 4 -iname '*.dll' 2>/dev/null | h
 sc=""; if [ -d "$D/learn" ] && ls "$D/learn" 2>/dev/null | grep -q '\.req'; then rm -rf "$B/sc"; cp -R "$D/learn" "$B/sc" && sc="--sc $B/sc"; fi
 export DAISY_DXC="$K/kit/sc/bin/dxc" DAISY_DXLIB="$K/kit/sc/lib/libdxcompiler.dylib" DAISY_DXASM="$K/kit/sc/bin/dxasm" DAISY_DXBC2DXIL="$K/kit/sc/bin/dxbc2dxil" DAISY_CONV12="$K/kit/sc/bin/conv12"
 if [ "$bits" = 64 ]; then
-MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$exe" "$n" --top "$top" ${known:+--args "$known"} $plug $sc 2>&1 \
+MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$exe" "$n" --top "$top" --arch "$A64" ${known:+--args "$known"} $plug $sc 2>&1 \
   | /usr/bin/awk -v lf="$B/build.log" 'BEGIN { lo["rewrite"]=12; hi["rewrite"]=50; lo["data"]=50; hi["data"]=60; lo["compile"]=60; hi["compile"]=97
           name["data"]="Copying game files"; name["compile"]="Building the Mac app" }
        $1 == "@P" { if ($2 != last) { last = $2; if ($2 in name) print "STAGE " name[$2] }
                     print "PROGRESS " int(lo[$2] + (hi[$2] - lo[$2]) * $3); fflush(); next }
        { print > lf; fflush(lf) }'
+    rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
 else   # 32-bit: the program and its libraries are rewritten and linked with the 32-bit runtime; its folder stays whole beside the app
-    mkdir -p "$B/data" "$B/o32"; echo "STAGE Copying game files"; rsync -a "${f%/}/" "$B/data/" || { echo "FAILED: could not copy the program files"; exit 1; }
+    # the rewritten modules are kept per program (build.py reuses each one whose file and rewriter are unchanged), so
+    # converting the same game again after a DAISY update rewrites only what changed; the 12 newest are kept
+    O32="$K/cache/$(printf '%s|%s' "$ff" "$exe" | shasum | cut -c1-16)"; mkdir -p "$O32"; touch "$O32"
+    ls -td "$K/cache"/*/ 2>/dev/null | tail -n +13 | while IFS= read -r d; do rm -rf "$d"; done
+    mkdir -p "$B/data"; echo "STAGE Copying game files"; rsync -a "${f%/}/" "$B/data/" || { echo "FAILED: could not copy the program files"; exit 1; }
+    # a Clickteam Fusion game's runtime and extensions are packed inside its program: out first, so they are rewritten too
+    "$PY" -I -B "$K/kit/tools/clickteam.py" "$B/data/$exe" "$B/data" >> "$B/build.log" 2>&1
     echo "PROGRESS 20"; echo "STAGE Rewriting $(basename "$exe")"
-    MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$f" "$B/o32" "$exe" --auto --data "$B/data" ${known:+--args "$known"} 2>&1 \
+    # a program that reads its own code (learned when it ran) is rewritten keeping every code address original
+    grep -qx "\*" "$D/learn/code-read.txt" 2>/dev/null && export DAISY_ORIGINAL_CODE_PTRS=1
+    # built from the game's own folder with --data: what the build changes (C&C 3's baked program, DAISY's system
+    # libraries) goes into the app's copy only. A Clickteam game's unpacked runtime exists only in the copy: built from it.
+    src="$f"; dopt=(--data "$B/data"); [ -s "$B/data/.daisy-packed" ] && { src="$B/data"; dopt=(); }
+    MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$src" "$O32" "$exe" --auto --arch "$ARCH32" "${dopt[@]}" ${known:+--args "$known"} 2>&1 \
       | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
            { print > lf; fflush(lf) }'
+    rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
     x=$(basename "$exe"); x=$(printf '%s' "${x%.*}" | tr 'A-Z' 'a-z')
-    if [ -x "$B/o32/$x" ]; then
-        mkdir -p "$B/$n.app/Contents/MacOS"; cp "$B/o32/$x" "$B/$n.app/Contents/MacOS/$n"
+    if [ -x "$O32/$x" ]; then
+        mkdir -p "$B/$n.app/Contents/MacOS"; cp "$O32/$x" "$B/$n.app/Contents/MacOS/$n"
         printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><true/><key>NSLocalNetworkUsageDescription</key><string>%s</string></dict></plist>' "$n" "$n" "$n" "$LNET" > "$B/$n.app/Contents/Info.plist"
         mkdir -p "$B/$n.app/Contents/Resources"
     fi
     rm -rf "$B/o32"
 fi
 cp "$B/build.log" "$K/last-build.log" 2>/dev/null   # kept for a failed conversion
-[ -x "$B/$n.app/Contents/MacOS/$n" ] || { grep -E "error|Undefined|failed" "$B/build.log" | head -8; echo "FAILED: the build did not make an app"; exit 1; }
+# the reason, not just that it failed: Python stops the rewrite with a plain sentence ("... not a 64-bit x86 program"),
+# and ld names its problem without the word "error"
+[ -x "$B/$n.app/Contents/MacOS/$n" ] || { { grep -E "error|Undefined|failed|cannot|not a |ld: |Error|refused|stopped by signal|stopped with error" "$B/build.log" || grep -v "^@P" "$B/build.log" | tail -3; } | head -8; echo "FAILED: the build did not make an app"; exit 1; }
 # Graphics: the app gets the shader tool (Contents/Helpers) and a learn folder beside it. A Direct3D 9 shader the game
 # uses for the first time is recorded there, rewritten to Metal source by the tool and compiled by the system, so no
 # Metal compiler is needed and nothing has to be learned ahead of time.
@@ -323,7 +369,21 @@ if [ "$bits" = 64 ] && grep -qail 'd3d11\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][l
     # and refuses to sign the app
     H11="$B/$n.app/Contents/Helpers"; X11="$B/$n.app/Contents/Resources/dx"; mkdir -p "$H11" "$X11/tools" "$X11/pe2mac"
     cp -R "$R/py/x86_64" "$X11/py" && cp "$K/kit/tools/dxone.py" "$X11/tools/" && cp "$K/kit/pe2mac/dxbc.py" "$X11/pe2mac/" || { echo "FAILED: could not add the Direct3D 11 shader tool"; exit 1; }
-    printf '#!/bin/sh\nd=$(dirname "$0")/../Resources/dx\nPYTHONDONTWRITEBYTECODE=1 exec "$d/py/bin/python3" -I -B "$d/tools/dxone.py" "$@"\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"
+    printf '#!/bin/sh\nPATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nd="${0%%/*}/../Resources/dx"\nPYTHONDONTWRITEBYTECODE=1 exec "$d/py/bin/python3" -I -B "$d/tools/dxone.py" "$@"\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"    # a program that compiles HLSL while it runs (D3DCompile; OBS builds every effect this way) gets the vkd3d-shader
+    # compiler (LGPL-2.1, from the Wine project, unmodified; its licence goes with it)
+    if grep -qail 'd3dcompiler' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
+        cp "$R/bin/hlslc" "$H11/hlslc" && chmod 755 "$H11/hlslc" && cp "$R/bin/hlslc-LICENSE.txt" "$X11/hlslc-LICENSE.txt" \
+            || { echo "FAILED: could not add the HLSL compiler"; exit 1; }
+    fi
+fi
+# Direct3D 12: the app carries Apple's shader converter (conv12 and its library), so a shader the program creates for the
+# first time is converted then (w64/d3d12.h conv12_now) instead of after a learning run and a second conversion
+if [ "$bits" = 64 ] && grep -qail 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
+    H12="$B/$n.app/Contents/Helpers"; F12="$B/$n.app/Contents/Frameworks"; mkdir -p "$H12" "$F12"
+    cp "$K/kit/sc/bin/conv12" "$H12/conv12" && cp "$K/kit/sc/lib/libmetalirconverter.dylib" "$F12/" \
+        && install_name_tool -add_rpath @executable_path/../Frameworks "$H12/conv12" 2>/dev/null \
+        && codesign -s - -f "$H12/conv12" >/dev/null 2>&1 && codesign -s - -f "$F12/libmetalirconverter.dylib" >/dev/null 2>&1 \
+        || { echo "FAILED: could not add the Direct3D 12 shader converter"; exit 1; }
 fi
 echo "PROGRESS 99"
 echo "STAGE Finishing"
@@ -331,6 +391,12 @@ rm -rf "$B"/{src,bin,bin.dSYM,obj,Resources,build.log} "$K/kit/build" "$W"; rm -
 cd "$D" || exit 1
 [ "$n" = "$t" ] || mv "$n.app" "$t.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $t" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+# App Nap stretched the timers of a program whose window was covered (Audacity sat on its splash screen for
+# minutes, each start-up sleep taking seconds): a converted program keeps its timing in the background, as on Windows
+/usr/libexec/PlistBuddy -c "Add :LSAppNapIsDisabled bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+# plain http:// is allowed, as it is on Windows and on the Macs these old apps came from (App Transport Security
+# refused TrackMania's master server, http://nations.trackmaniaforever.com, so the game said it was not online)
+/usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
 # the program's own icon, from the .exe's resources; DAISY's only when it has none
 ep="$f/$exe"; [ -f "$ep" ] || ep=$(find "$f" -iname "$(basename "$exe")" 2>/dev/null | head -1)
 [ -n "$launcher" ] && [ -f "$f/$launcher" ] && ep="$f/$launcher"   # a launcher carries the game's icon
